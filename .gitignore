@@ -3,6 +3,8 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.coverage
+coverage.xml
 .ipynb_checkpoints/
 .keras_cache/
 artifacts/

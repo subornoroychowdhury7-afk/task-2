@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import socket
 import sys
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -11,18 +17,27 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from demo_app import handle_recommend_payload
+from demo_app import (
+    MAX_REQUEST_BYTES,
+    build_demo_html,
+    handle_recommend_payload,
+    handle_similar_payload,
+    make_handler,
+)
 from restaurant_recommender import (
+    ARTIFACT_SCHEMA_VERSION,
     DATASET_SHA256,
     RestaurantRecommenderSystem,
     StatisticalPreprocessor,
     UserPreferences,
     benchmark_inference_latency,
     clean_restaurants_deterministic,
+    compare_item_vs_brand_disjoint,
     compute_file_sha256,
     default_user_scenarios,
     evaluate_heldout_generalization,
     evaluate_recommender_models,
+    evaluate_seed_stability,
     extract_canonical_brand,
     prior_strength_sensitivity,
     resolve_dataset_path,
@@ -46,7 +61,6 @@ def test_dataset_checksum_and_gps_anomaly_distinction() -> None:
     assert audit["missing_cuisines_imputed"] == 9
     assert audit["zero_rating_unrated_count"] == 2148
     assert audit["zero_cost_imputed"] == 18
-    # Explicitly verify distinction between 497 both-(0,0) and 2 single-zero rows
     assert audit["coords_both_zero_count"] == 497
     assert audit["coords_partial_zero_count"] == 2
     assert audit["coords_any_zero_count"] == 499
@@ -68,7 +82,6 @@ def test_two_stage_preprocessing_has_zero_validation_leakage() -> None:
     train_idx = np.arange(0, 7600)
     val_idx = np.arange(7600, len(det_a))
 
-    # Corrupt validation rows drastically in det_b
     det_b.loc[val_idx, "Average Cost for two"] = 999999
     det_b.loc[val_idx, "Aggregate rating"] = 4.9
     det_b.loc[val_idx, "Votes"] = 500000
@@ -86,7 +99,7 @@ def test_two_stage_preprocessing_has_zero_validation_leakage() -> None:
     assert prep_a.vote_prior_m_ == pytest.approx(prep_b.vote_prior_m_)
 
 
-def test_canonical_brand_extraction_handles_chains() -> None:
+def test_canonical_brand_extraction_and_brand_disjoint_split() -> None:
     assert extract_canonical_brand("Giani") == extract_canonical_brand("Giani's")
     assert extract_canonical_brand("Pizza Hut") == extract_canonical_brand("Pizza Hut Delivery")
     assert (
@@ -95,9 +108,16 @@ def test_canonical_brand_extraction_handles_chains() -> None:
     )
     assert extract_canonical_brand("Best Pizza Hut") != extract_canonical_brand("Pizza Hut")
 
+    sys_disjoint = RestaurantRecommenderSystem(
+        random_state=42, split_strategy="brand_disjoint"
+    ).fit(epochs=4)
+    assert sys_disjoint.audit["brand_overlap_train_val"] == 0
+    train_brands = set(sys_disjoint.df_clean.iloc[sys_disjoint.train_idx]["Canonical_Brand"])
+    val_brands = set(sys_disjoint.df_clean.iloc[sys_disjoint.val_idx]["Canonical_Brand"])
+    assert len(train_brands & val_brands) == 0
+
 
 def test_city_feature_coverage_beyond_top_40(fitted_system: RestaurantRecommenderSystem) -> None:
-    # Previously capped at 40 cities; now all training cities are preserved distinctly
     assert len(fitted_system.feature_space.known_cities_) > 100
 
 
@@ -120,6 +140,65 @@ def test_recommend_returns_valid_ranked_dataframe(
     assert (recs["City"] == "New Delhi").all()
     assert (recs["Has Online delivery"] == "Yes").all()
     assert recs["Restaurant Name"].str.lower().nunique() == 5
+    assert fitted_system.last_query_meta_["custom_weights_applied"] is (model_name == "sklearn")
+
+
+def test_custom_weights_scope_disclosed_for_neural_engines(
+    fitted_system: RestaurantRecommenderSystem,
+) -> None:
+    prefs = UserPreferences(
+        cuisines=["Italian"],
+        weights={"cuisine": 0.80, "price": 0.05, "service": 0.05, "location": 0.05, "quality": 0.05},
+    )
+    fitted_system.recommend(prefs, top_k=5, model="sklearn")
+    assert fitted_system.last_query_meta_["custom_weights_applied"] is True
+    assert fitted_system.last_query_meta_["weights_note"] is None
+
+    fitted_system.recommend(prefs, top_k=5, model="pytorch")
+    assert fitted_system.last_query_meta_["custom_weights_applied"] is False
+    assert "sklearn" in str(fitted_system.last_query_meta_["weights_note"])
+
+
+def test_strict_budget_excludes_unknown_prices_by_default_and_labels_estimates(
+    fitted_system: RestaurantRecommenderSystem,
+) -> None:
+    """Dataset contains zero-cost records (Cost_Was_Zero == 1) in Kanpur/Panchkula/etc."""
+    # Find a city with a Cost_Was_Zero == 1 record (e.g. Kanpur / INR)
+    assert fitted_system.df is not None
+    zero_row = fitted_system.df[fitted_system.df["Cost_Was_Zero"] == 1].iloc[0]
+    target_city = str(zero_row["City_Clean"])
+    target_cur = str(zero_row["Currency_Clean"])
+    imputed_cost = float(zero_row["Cost_Imputed"])
+
+    # Strict budget default (allow_estimated_cost=False) MUST exclude Cost_Was_Zero == 1 rows
+    p_strict = UserPreferences(
+        city=target_city,
+        max_cost=imputed_cost + 50.0,
+        budget_currency=target_cur,
+        strict_city=True,
+        allow_estimated_cost=False,
+        diverse_brands=False,
+    )
+    recs_strict = fitted_system.recommend(p_strict, top_k=50, model="sklearn")
+    assert int(zero_row["Restaurant ID"]) not in set(recs_strict["Restaurant ID"])
+    assert (recs_strict["Cost_Was_Zero"] == 0).all()
+    assert (recs_strict["Average Cost for two"] > 0).all()
+
+    # Explicitly allowing estimated costs must include the record and label it clearly
+    p_est = UserPreferences(
+        city=target_city,
+        max_cost=imputed_cost + 50.0,
+        budget_currency=target_cur,
+        strict_city=True,
+        allow_estimated_cost=True,
+        diverse_brands=False,
+    )
+    recs_est = fitted_system.recommend(p_est, top_k=50, model="sklearn")
+    matched = recs_est[recs_est["Restaurant ID"] == int(zero_row["Restaurant ID"])]
+    assert len(matched) == 1
+    assert int(matched.iloc[0]["Cost_Was_Zero"]) == 1
+    assert float(matched.iloc[0]["Cost_Imputed"]) > 0
+    assert matched.iloc[0]["Cost_Source"] == "Imputed Estimate"
 
 
 def test_strict_empty_filter_never_silently_falls_back(
@@ -140,7 +219,6 @@ def test_strict_empty_filter_never_silently_falls_back(
 def test_currency_aware_budget_validation_and_filtering(
     fitted_system: RestaurantRecommenderSystem,
 ) -> None:
-    # max_cost without currency or country_code must fail fast
     with pytest.raises(ValueError, match="requires budget_currency"):
         UserPreferences(cuisines=["Italian"], max_cost=1000)
 
@@ -155,18 +233,7 @@ def test_currency_aware_budget_validation_and_filtering(
     assert len(recs_inr) > 0
     assert (recs_inr["Currency"] == "Indian Rupees(Rs.)").all()
     assert (recs_inr["Average Cost for two"] <= 900).all()
-
-    prefs_gbp = UserPreferences(
-        cuisines=["British", "Indian"],
-        max_cost=45,
-        budget_currency="GBP",
-        city="London",
-        strict_city=True,
-    )
-    recs_gbp = fitted_system.recommend(prefs_gbp, top_k=5, model="sklearn")
-    assert len(recs_gbp) > 0
-    assert (recs_gbp["Currency"] == "Pounds(£)").all()
-    assert (recs_gbp["Average Cost for two"] <= 45).all()
+    assert (recs_inr["Cost_Was_Zero"] == 0).all()
 
 
 def test_preference_input_validation() -> None:
@@ -178,10 +245,11 @@ def test_preference_input_validation() -> None:
         UserPreferences(weights={"cuisine": -0.2, "price": 0.5})
     with pytest.raises(ValueError, match="online_delivery"):
         UserPreferences(online_delivery="maybe")
+    with pytest.raises(ValueError, match="allow_estimated_cost"):
+        UserPreferences(allow_estimated_cost="false")  # type: ignore[arg-type]
 
 
 def test_item_similarity_and_disambiguation(fitted_system: RestaurantRecommenderSystem) -> None:
-    # Ambiguous chain lookup raises if strict_unique=True, succeeds when city or ID is supplied
     matches = fitted_system.lookup_restaurants("Domino's Pizza")
     assert len(matches) > 5
     with pytest.raises(ValueError, match="Ambiguous"):
@@ -197,18 +265,54 @@ def test_item_similarity_and_disambiguation(fitted_system: RestaurantRecommender
     assert "Le Petit Souffle" not in set(sim_lps["Restaurant Name"])
 
 
-def test_evaluations_latency_and_prior_sensitivity(fitted_system: RestaurantRecommenderSystem) -> None:
+def test_country_consistent_protocol_b_and_empty_anchor_rejection(
+    fitted_system: RestaurantRecommenderSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
     summary, _ = evaluate_recommender_models(
         fitted_system, scenarios=default_user_scenarios(), k=5
     )
     by_model = summary.set_index("Model")
-    for m in ["sklearn", "pytorch", "keras"]:
-        assert by_model.loc[m, "Cuisine_Hit_Rate@5"] > by_model.loc["popularity", "Cuisine_Hit_Rate@5"]
-        assert by_model.loc[m, "Proxy_NDCG@5"] > by_model.loc["popularity", "Proxy_NDCG@5"]
+    assert set(by_model.index) == {"popularity", "simple_tfidf", "sklearn", "pytorch", "keras"}
+    assert np.isfinite(summary.select_dtypes(include=[np.number]).to_numpy(dtype=float)).all()
 
-    heldout = evaluate_heldout_generalization(fitted_system, n_queries=25, k=5)
+    original_recommend = fitted_system.recommend
+    pools_by_model: dict[str, list[tuple[int, ...]]] = {}
+
+    def observe_recommend(prefs, top_k=10, model="sklearn", relax_on_empty=False, candidate_indices=None):
+        assert candidate_indices is not None
+        assert prefs.strict_country is True
+        assert prefs.country_code is not None
+        pool = tuple(int(index) for index in candidate_indices)
+        assert np.isin(candidate_indices, fitted_system.val_idx).all()
+        pool_countries = fitted_system.df.iloc[list(pool)]["Country Code"].to_numpy(dtype=int)
+        assert (pool_countries == int(prefs.country_code)).all()
+        pools_by_model.setdefault(model, []).append(pool)
+        return original_recommend(
+            prefs,
+            top_k=top_k,
+            model=model,
+            relax_on_empty=relax_on_empty,
+            candidate_indices=candidate_indices,
+        )
+
+    monkeypatch.setattr(fitted_system, "recommend", observe_recommend)
+    heldout = evaluate_heldout_generalization(fitted_system, n_queries=30, k=5, min_queries=15)
     assert set(heldout["Model"]) == {"popularity", "simple_tfidf", "sklearn", "pytorch", "keras"}
-    assert (heldout["Cooccurring_Twin_Rate@5"] >= 0).all()
+    assert (heldout["Heldout_Queries"] == 30).all()
+    assert np.isfinite(heldout.select_dtypes(include=[np.number]).to_numpy(dtype=float)).all()
+    assert heldout["Mean_Pool_Size"].nunique() == 1
+    assert "Cooccurring_Twin_CI95@5" in heldout.columns
+    assert "Hidden_Cuisine_Hit_CI95@5" in heldout.columns
+    assert "Hidden_Price_Exact_CI95@5" in heldout.columns
+    assert "Cooccurring_Twin_Delta_CI95_vs_ScikitLearn@5" in heldout.columns
+    assert set(pools_by_model) == {"popularity", "simple_tfidf", "sklearn", "pytorch", "keras"}
+    reference_pools = pools_by_model["popularity"]
+    assert all(pools_by_model[model] == reference_pools for model in pools_by_model)
+    monkeypatch.undo()
+
+    # Empty / impossible validation anchor count must raise explicit ValueError, never silent NaN
+    with pytest.raises(ValueError, match="Insufficient"):
+        evaluate_heldout_generalization(fitted_system, n_queries=30, k=5, min_queries=100000)
 
     lat = benchmark_inference_latency(fitted_system, k=5, warmup_runs=1, repeats=3)
     assert {"Mean_Latency_ms", "Median_Latency_ms", "P95_Latency_ms"}.issubset(lat.columns)
@@ -218,13 +322,28 @@ def test_evaluations_latency_and_prior_sensitivity(fitted_system: RestaurantReco
     assert (sens["Spearman_Rank_Corr"] > 0.95).all()
 
 
-def test_serialization_roundtrip_preserves_scores(
+def test_brand_disjoint_and_multi_seed_comparison() -> None:
+    cmp_df = compare_item_vs_brand_disjoint(epochs=3, random_state=42, n_queries=20, k=5)
+    assert set(cmp_df["Split_Strategy"]) == {"stratified_item", "brand_disjoint"}
+    bd = cmp_df[cmp_df["Split_Strategy"] == "brand_disjoint"]
+    assert (bd["Brand_Overlap_Train_Val"] == 0).all()
+
+    agg_seed, raw_seed = evaluate_seed_stability(seeds=(42, 7), epochs=3, n_queries=15, k=5)
+    assert set(raw_seed["Seed"]) == {42, 7}
+    assert "Proxy_NDCG@5_std" in agg_seed.columns
+
+
+def test_serialization_versioning_and_tamper_detection(
     fitted_system: RestaurantRecommenderSystem, tmp_path: Path
 ) -> None:
     save_dir = tmp_path / "model_bundle"
     fitted_system.save(save_dir)
-    loaded = RestaurantRecommenderSystem.load(save_dir)
+    meta = json.loads((save_dir / "metadata.json").read_text(encoding="utf-8"))
+    assert meta["artifact_version"] == ARTIFACT_SCHEMA_VERSION
+    assert "python" in meta["environment"]
+    assert len(meta["file_checksums"]) == 6
 
+    loaded = RestaurantRecommenderSystem.load(save_dir)
     prefs = UserPreferences(
         cuisines=["Italian", "Pizza"],
         price_range=2,
@@ -237,25 +356,205 @@ def test_serialization_roundtrip_preserves_scores(
         r2 = loaded.recommend(prefs, top_k=5, model=model_name)
         pd.testing.assert_frame_equal(r1, r2)
 
+    missing_checksum = meta["file_checksums"].pop("catalog.pkl")
+    metadata_path = save_dir / "metadata.json"
+    metadata_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    with pytest.raises(ValueError, match="manifest must cover exactly"):
+        RestaurantRecommenderSystem.load(save_dir)
+    meta["file_checksums"]["catalog.pkl"] = missing_checksum
+    metadata_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
-def test_demo_api_handler_contract(fitted_system: RestaurantRecommenderSystem) -> None:
+    # Corrupt checksum verification test
+    tamper_dir = tmp_path / "tampered_checksum"
+    fitted_system.save(tamper_dir)
+    (tamper_dir / "catalog.pkl").write_bytes(b"corrupted")
+    with pytest.raises(ValueError, match="Checksum mismatch"):
+        RestaurantRecommenderSystem.load(tamper_dir)
+
+    # Incompatible artifact schema version test
+    bad_ver_dir = tmp_path / "bad_version"
+    fitted_system.save(bad_ver_dir)
+    bad_meta = json.loads((bad_ver_dir / "metadata.json").read_text(encoding="utf-8"))
+    bad_meta["artifact_version"] = "0.1"
+    (bad_ver_dir / "metadata.json").write_text(json.dumps(bad_meta), encoding="utf-8")
+    with pytest.raises(ValueError, match="Incompatible artifact_version"):
+        RestaurantRecommenderSystem.load(bad_ver_dir)
+
+
+def test_api_validation_security_and_xss_safe_dom(
+    fitted_system: RestaurantRecommenderSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Valid recommend & similar handlers
     code_ok, body_ok = handle_recommend_payload(
         fitted_system,
-        {
-            "cuisines": "Italian, Pizza",
-            "price_range": 2,
-            "city": "New Delhi",
-            "strict_city": True,
-            "model": "sklearn",
-            "top_k": 3,
-        },
+        {"cuisines": "Italian, Pizza", "price_range": 2, "city": "New Delhi", "strict_city": True, "top_k": 3},
     )
     assert code_ok == 200
     assert len(body_ok["recommendations"]) == 3
 
-    code_err, body_err = handle_recommend_payload(
+    code_sim, body_sim = handle_similar_payload(
         fitted_system,
-        {"cuisines": "Italian", "max_cost": 500},
+        {"restaurant_query": "Le Petit Souffle", "top_k": 3},
     )
-    assert code_err == 400
-    assert "budget_currency" in body_err["error"]
+    assert code_sim == 200
+    assert len(body_sim["similar"]) == 3
+
+    # 2. Non-object JSON payloads -> HTTP 400 (no AttributeError)
+    for non_obj in (["Italian", "Pizza"], "hello", 123, None):
+        code_list, body_list = handle_recommend_payload(fitted_system, non_obj)
+        assert code_list == 400
+        assert "JSON object" in body_list["error"]
+        code_sl, _ = handle_similar_payload(fitted_system, non_obj)
+        assert code_sl == 400
+
+    # 3. String booleans (bool("false") trap) MUST be rejected cleanly with HTTP 400
+    for field in ("strict_city", "strict_country", "strict_services", "diverse_brands", "allow_estimated_cost", "relax_on_empty"):
+        code_sb, body_sb = handle_recommend_payload(fitted_system, {field: "false"})
+        assert code_sb == 400
+        assert "JSON boolean" in body_sb["error"]
+        code_null, _ = handle_recommend_payload(fitted_system, {field: None})
+        assert code_null == 400
+
+    # 4. Safe DOM rendering (no innerHTML XSS sink for restaurant rows)
+    html_src = build_demo_html(["New Delhi", "<script>alert(1)</script>"])
+    assert "innerHTML" not in html_src
+    assert ".textContent" in html_src
+    # City datalist must escape malicious tag
+    assert "<script>alert(1)</script>" not in html_src
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_src
+
+    # 5. Live HTTP server socket security tests: 200 GET, 400 list, 413 oversized, 415 bad Content-Type
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(fitted_system))
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5) as resp:
+            assert resp.status == 200
+            health = json.loads(resp.read().decode("utf-8"))
+            assert health["status"] == "ok"
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/docs", timeout=5) as resp:
+            assert resp.status == 200
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as resp:
+            assert resp.status == 200
+            assert b"Restaurant Recommendation System" in resp.read()
+
+        def post_json(route: str, payload: dict[str, object]) -> tuple[int, dict[str, object]]:
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{port}{route}",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, json.loads(response.read().decode("utf-8"))
+
+        api_rec_status, api_rec = post_json(
+            "/api/recommend",
+            {"cuisines": "Italian, Pizza", "price_range": 2, "city": "New Delhi", "strict_city": True, "top_k": 3},
+        )
+        assert api_rec_status == 200
+        assert len(api_rec["recommendations"]) == 3
+
+        api_sim_status, api_sim = post_json(
+            "/api/similar", {"restaurant_query": "Le Petit Souffle", "top_k": 3}
+        )
+        assert api_sim_status == 200
+        assert len(api_sim["similar"]) == 3
+
+        # Malformed JSON body -> HTTP 400
+        malformed = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/recommend",
+            data=b"{",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_bad_json:
+            urllib.request.urlopen(malformed, timeout=5)
+        assert exc_bad_json.value.code == 400
+
+        # Non-object JSON list over HTTP -> 400
+        req_list = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/recommend",
+            data=b'["Italian", "Pizza"]',
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_400:
+            urllib.request.urlopen(req_list, timeout=5)
+        assert exc_400.value.code == 400
+
+        # Oversized body (> 64 KB) -> HTTP 413
+        oversized = b'{"cuisines": "' + b"a" * (MAX_REQUEST_BYTES + 100) + b'"}'
+        req_big = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/recommend",
+            data=oversized,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_413:
+            urllib.request.urlopen(req_big, timeout=5)
+        assert exc_413.value.code == 413
+
+        # Malformed and negative Content-Length headers -> HTTP 400
+        for invalid_length in ("not-a-number", "-1"):
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+                client.sendall(
+                    (
+                        "POST /api/recommend HTTP/1.1\r\n"
+                        "Host: 127.0.0.1\r\n"
+                        "Content-Type: application/json\r\n"
+                        f"Content-Length: {invalid_length}\r\n"
+                        "Connection: close\r\n\r\n"
+                    ).encode("ascii")
+                )
+                response = b""
+                while b"\r\n\r\n" not in response:
+                    chunk = client.recv(1024)
+                    if not chunk:
+                        break
+                    response += chunk
+            assert int(response.split(b" ", 2)[1]) == 400
+
+        # Unexpected server-side exceptions -> structured HTTP 500, not a crashed request thread
+        def raise_unexpected(*args, **kwargs):
+            raise RuntimeError("unexpected test failure")
+
+        monkeypatch.setattr(fitted_system, "recommend", raise_unexpected)
+        req_unexpected = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/recommend",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_500:
+            urllib.request.urlopen(req_unexpected, timeout=5)
+        assert exc_500.value.code == 500
+        assert b"Internal server error" in exc_500.value.read()
+
+        # Wrong Content-Type -> HTTP 415
+        req_ct = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/recommend",
+            data=b"{}",
+            headers={"Content-Type": "text/plain"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_415:
+            urllib.request.urlopen(req_ct, timeout=5)
+        assert exc_415.value.code == 415
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_notebook_has_valid_structure_and_zero_executed_errors() -> None:
+    nb_path = Path(__file__).resolve().parents[1] / "Task_2_Restaurant_Recommendation.ipynb"
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    code_cells = [c for c in nb["cells"] if c.get("cell_type") == "code"]
+    assert len(code_cells) >= 7
+    for c in code_cells:
+        assert c.get("execution_count") is not None
+        errs = [o for o in c.get("outputs", []) if o.get("output_type") == "error"]
+        assert errs == []

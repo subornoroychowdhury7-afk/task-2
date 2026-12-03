@@ -1,4 +1,4 @@
-# Development, notebook, visualization, presentation, and testing dependencies
+# Development, linting, coverage, notebook, visualization, and presentation dependencies
 -r requirements.txt
 
 ipykernel>=6.29.0
@@ -9,5 +9,7 @@ nbformat>=5.10.0
 notebook>=7.0.0
 pillow>=10.0.0
 pytest>=8.0.0
+pytest-cov>=7.0.0
 python-pptx>=1.0.0
+ruff>=0.15.0
 seaborn>=0.13.0

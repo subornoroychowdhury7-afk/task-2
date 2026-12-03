@@ -7,7 +7,7 @@ on:
     branches: [ main ]
 
 jobs:
-  test:
+  quality-and-tests:
     runs-on: ubuntu-latest
 
     steps:
@@ -19,21 +19,29 @@ jobs:
         with:
           python-version: "3.12"
           cache: "pip"
+          cache-dependency-path: requirements-lock.txt
 
       - name: Install CPU PyTorch & project dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.2.0"
-          python -m pip install -r requirements-dev.txt
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.15.0"
+          python -m pip install -r requirements-lock.txt
+
+      - name: Run Ruff static analysis
+        run: |
+          ruff check restaurant_recommender.py demo_app.py tests
 
       - name: Verify dataset SHA-256 checksum
         run: |
           python -c "from restaurant_recommender import DATASET_SHA256, compute_file_sha256, resolve_dataset_path; p = resolve_dataset_path(); actual = compute_file_sha256(p); assert actual == DATASET_SHA256, f'{actual} != {DATASET_SHA256}'; print('SHA-256 verified:', actual)"
 
-      - name: Run automated pytest suite
+      - name: Run pytest suite with coverage gate
         run: |
-          pytest -v
+          pytest -v --cov=restaurant_recommender --cov=demo_app --cov-report=term-missing --cov-fail-under=80
 
-      - name: Validate notebook JSON structure and module imports
+      - name: Execute Jupyter notebook end-to-end and verify zero errors
         run: |
-          python -c "import nbformat; nb = nbformat.read('Task_2_Restaurant_Recommendation.ipynb', as_version=4); assert len(nb.cells) >= 15; print('Notebook cells verified:', len(nb.cells))"
+          export IPYTHONDIR="$(mktemp -d)"
+          export JUPYTER_CONFIG_DIR="$(mktemp -d)"
+          jupyter nbconvert --to notebook --execute --ExecutePreprocessor.timeout=0 --output /tmp/executed_task2.ipynb Task_2_Restaurant_Recommendation.ipynb
+          python -c "import json; nb = json.load(open('/tmp/executed_task2.ipynb')); code = [c for c in nb['cells'] if c['cell_type']=='code']; errs = [o for c in code for o in c.get('outputs', []) if o.get('output_type')=='error']; assert all(c.get('execution_count') is not None for c in code); assert not errs, errs; print(f'Executed {len(code)}/{len(code)} notebook cells with 0 errors')"

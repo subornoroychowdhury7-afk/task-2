@@ -1,0 +1,39 @@
+name: Task 2 Recommender CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install CPU PyTorch & project dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.2.0"
+          python -m pip install -r requirements-dev.txt
+
+      - name: Verify dataset SHA-256 checksum
+        run: |
+          python -c "from restaurant_recommender import DATASET_SHA256, compute_file_sha256, resolve_dataset_path; p = resolve_dataset_path(); actual = compute_file_sha256(p); assert actual == DATASET_SHA256, f'{actual} != {DATASET_SHA256}'; print('SHA-256 verified:', actual)"
+
+      - name: Run automated pytest suite
+        run: |
+          pytest -v
+
+      - name: Validate notebook JSON structure and module imports
+        run: |
+          python -c "import nbformat; nb = nbformat.read('Task_2_Restaurant_Recommendation.ipynb', as_version=4); assert len(nb.cells) >= 15; print('Notebook cells verified:', len(nb.cells))"

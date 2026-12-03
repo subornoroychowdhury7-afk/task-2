@@ -1,18 +1,33 @@
 """Content-Based Restaurant Recommendation System (Task 2 — Cognifyz ML).
 
-Provides data preprocessing, feature engineering, multi-criteria user preference
-modeling, and four benchmarked recommendation engines:
-1. Popularity Baseline
-2. Scikit-Learn Weighted Multi-Criteria TF-IDF Cosine Engine (+ KMeans/PCA)
-3. PyTorch Denoising Representation Autoencoder (32-D latent embeddings)
-4. TensorFlow / Keras Neural Content-Preference & Quality Network
+Provides a strictly two-stage, leakage-free preprocessing & ML pipeline:
+  Stage 1 (Deterministic row-level cleaning): UTF-8 artifact fixes, anomaly/missingness
+      indicators (distinguishing 497 both-zero vs. 2 partially-zero GPS records),
+      cuisine tag cleaning, canonical brand heuristics, and fixed-scale price tiering.
+  Stage 2 (Training-fit statistical transformations via StatisticalPreprocessor):
+      non-zero cost medians, training-only valid city centroids for macro fallback,
+      within-currency log statistics & frozen training ECDF percentiles, Bayesian rating
+      priors (C, m), and quality normalization bounds fitted strictly on df_train.
+
+Benchmarks five recommendation engines:
+  1. Popularity Baseline (non-personalized Bayesian credibility ranking)
+  2. Simple Cuisine TF-IDF Baseline (single-block cuisine cosine similarity)
+  3. Scikit-Learn Weighted Multi-Criteria Cosine Engine (cuisine + price tier &
+     within-currency percentile + service flags + city/country + Bayesian quality)
+  4. PyTorch Denoising Representation Autoencoder (32-D L2-normalized latent space)
+  5. Keras Multi-Task Content, Quality & Price Network (uses recon, quality & price heads)
 """
 
 from __future__ import annotations
 
+import argparse
+import hashlib
 import importlib.util
+import json
 import logging
+import math
 import os
+import re
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -25,18 +40,23 @@ os.environ.setdefault("KERAS_HOME", str(Path(tempfile.gettempdir()) / "keras_cac
 if importlib.util.find_spec("tensorflow") is None:
     os.environ.setdefault("KERAS_BACKEND", "torch")
 
+import joblib
 import numpy as np
 import pandas as pd
+from scipy.stats import spearmanr
 from sklearn.cluster import KMeans
 from sklearn.decomposition import PCA
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics import mean_squared_error, r2_score, silhouette_score
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score, silhouette_score
 from sklearn.metrics.pairwise import cosine_similarity
 from sklearn.model_selection import train_test_split
 from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import MinMaxScaler, OneHotEncoder
 
 logger = logging.getLogger(__name__)
+
+# Exact SHA-256 checksum of Dataset .csv for provenance and integrity verification
+DATASET_SHA256 = "a6dd60a62021bf7e227a7998eb242b40e11b1919c0eb7d4039b1893c541bf33d"
 
 # Deterministic country-code map verified against Dataset .csv city/currency groups
 COUNTRY_CODE_MAP: dict[int, str] = {
@@ -57,7 +77,6 @@ COUNTRY_CODE_MAP: dict[int, str] = {
     216: "United States",
 }
 
-# Verified UTF-8 replacement character fixes present in Dataset .csv
 CITY_FIXES: dict[str, str] = {
     "Bras\ufffd_lia": "Brasília",
     "S\ufffd\ufffdo Paulo": "São Paulo",
@@ -72,6 +91,86 @@ CUISINE_FIXES: dict[str, str] = {
 CURRENCY_FIXES: dict[str, str] = {
     "Pounds(\ufffd\ufffd)": "Pounds(£)",
 }
+
+# Friendly aliases mapping to exact cleaned dataset Currency_Clean labels
+CURRENCY_ALIASES: dict[str, str] = {
+    "indian rupees(rs.)": "Indian Rupees(Rs.)",
+    "inr": "Indian Rupees(Rs.)",
+    "rs": "Indian Rupees(Rs.)",
+    "rs.": "Indian Rupees(Rs.)",
+    "rupee": "Indian Rupees(Rs.)",
+    "rupees": "Indian Rupees(Rs.)",
+    "dollar($)": "Dollar($)",
+    "usd": "Dollar($)",
+    "dollar": "Dollar($)",
+    "$": "Dollar($)",
+    "pounds(£)": "Pounds(£)",
+    "gbp": "Pounds(£)",
+    "pounds": "Pounds(£)",
+    "pound": "Pounds(£)",
+    "£": "Pounds(£)",
+    "emirati diram(aed)": "Emirati Diram(AED)",
+    "aed": "Emirati Diram(AED)",
+    "dirham": "Emirati Diram(AED)",
+    "brazilian real(r$)": "Brazilian Real(R$)",
+    "brl": "Brazilian Real(R$)",
+    "r$": "Brazilian Real(R$)",
+    "indonesian rupiah(idr)": "Indonesian Rupiah(IDR)",
+    "idr": "Indonesian Rupiah(IDR)",
+    "rupiah": "Indonesian Rupiah(IDR)",
+    "newzealand($)": "NewZealand($)",
+    "nzd": "NewZealand($)",
+    "new zealand($)": "NewZealand($)",
+    "botswana pula(p)": "Botswana Pula(P)",
+    "bwp": "Botswana Pula(P)",
+    "pula": "Botswana Pula(P)",
+    "qatari rial(qr)": "Qatari Rial(QR)",
+    "qar": "Qatari Rial(QR)",
+    "qr": "Qatari Rial(QR)",
+    "rand(r)": "Rand(R)",
+    "zar": "Rand(R)",
+    "rand": "Rand(R)",
+    "sri lankan rupee(lkr)": "Sri Lankan Rupee(LKR)",
+    "lkr": "Sri Lankan Rupee(LKR)",
+    "turkish lira(tl)": "Turkish Lira(TL)",
+    "try": "Turkish Lira(TL)",
+    "tl": "Turkish Lira(TL)",
+}
+
+# Small verified spelling alias dictionary for documented heuristic chain unification
+_BRAND_ALIAS_MAP: dict[str, str] = {
+    "baskin robbin": "baskin robbins",
+    "giani di hatti": "giani",
+}
+
+RECOMMENDATION_OUTPUT_COLUMNS: list[str] = [
+    "Rank",
+    "Restaurant ID",
+    "Restaurant Name",
+    "City",
+    "Country_Name",
+    "Cuisines",
+    "Price range",
+    "Average Cost for two",
+    "Currency",
+    "Has Table booking",
+    "Has Online delivery",
+    "Aggregate rating",
+    "Rating text",
+    "Votes",
+    "Bayesian_Rating",
+    "Coords_Is_Imputed",
+    "Match_Score",
+]
+
+
+def compute_file_sha256(path: str | Path) -> str:
+    """Compute hex SHA-256 checksum for a dataset or artifact file."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def resolve_dataset_path(path: str | Path | None = None) -> Path:
@@ -90,9 +189,52 @@ def resolve_dataset_path(path: str | Path | None = None) -> Path:
         if candidate.exists():
             return candidate
     raise FileNotFoundError(
-        "Could not locate dataset CSV. Tried: "
-        + ", ".join(str(c) for c in candidates)
+        "Could not locate dataset CSV. Tried: " + ", ".join(str(c) for c in candidates)
     )
+
+
+def resolve_currency_name(currency: str | None) -> str | None:
+    """Resolve user-supplied currency names or ISO codes to Currency_Clean values."""
+    if currency is None:
+        return None
+    key = str(currency).strip().lower()
+    if not key:
+        return None
+    if key in CURRENCY_ALIASES:
+        return CURRENCY_ALIASES[key]
+    known = sorted(set(CURRENCY_ALIASES.values()))
+    raise ValueError(
+        f"Unrecognized budget_currency '{currency}'. Supported currencies: {known}"
+    )
+
+
+def extract_canonical_brand(name: str) -> str:
+    """Heuristic brand canonicalizer for diversity deduplication.
+
+    Note: Dataset .csv does not include an official parent Brand_ID column.
+    This heuristic normalizes punctuation/possessives, strips trailing venue markers
+    (after ' - ', '@', '('), removes outlet-type suffixes ('delivery', 'express',
+    'outlet', 'branch', 'kiosk', 'takeaway'), and applies small verified alias rules
+    (e.g., 'Giani's' -> 'giani', 'Pizza Hut Delivery' -> 'pizza hut').
+    """
+    s = str(name or "").strip().lower()
+    if not s:
+        return "unknown"
+    s = s.replace("’", "'").replace("‘", "'").replace("–", "-").replace("—", "-")
+    # Strip trailing hotel/location branch tags while preserving @-prefixed names like @Mango
+    s = re.sub(r"\s+-\s+.*$", "", s)
+    if not s.startswith("@"):
+        s = re.sub(r"\s+@.*$", "", s)
+    s = re.sub(r"\s*\([^)]*\)\s*$", "", s)
+    # Remove English possessive endings before stripping non-alphanumerics
+    s = re.sub(r"'s\b", "", s)
+    s = re.sub(r"[^a-z0-9]+", " ", s).strip()
+    # Strip trailing outlet modifiers when at least 2 core brand words precede them
+    tokens = s.split()
+    while len(tokens) >= 3 and tokens[-1] in {"delivery", "express", "outlet", "branch", "kiosk", "takeaway"}:
+        tokens.pop()
+    canonical = " ".join(tokens) if tokens else s
+    return _BRAND_ALIAS_MAP.get(canonical, canonical)
 
 
 def _clean_cuisine_string(value: Any) -> str:
@@ -109,20 +251,21 @@ def _split_cuisines(text: str) -> list[str]:
     return [token.strip().lower() for token in str(text).split(",") if token.strip()]
 
 
-def preprocess_restaurants(
+def clean_restaurants_deterministic(
     df_raw: pd.DataFrame,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Clean, impute, and engineer content features without dropping valid records.
+    """Stage 1 Preprocessing: Deterministic row-level cleaning with ZERO global statistics.
 
-    Returns:
-        Tuple of (preprocessed DataFrame, structured preprocessing audit dict).
+    Performs string/UTF-8 repairs, explicit missingness and anomaly flags (explicitly
+    separating both-zero vs. single-zero GPS records), cuisine parsing, binary flags,
+    canonical brand normalization, and fixed-range Price_Norm without learning any
+    medians, means, standard deviations, percentiles, centroids, or priors from the data.
     """
-    df = df_raw.copy()
+    df = df_raw.copy().reset_index(drop=True)
     n_rows = len(df)
     exact_dups = int(df.duplicated().sum())
     id_dups = int(df["Restaurant ID"].duplicated().sum())
 
-    # 1. Clean corrupted UTF-8 replacement tokens and whitespace
     for col in ["Restaurant Name", "City", "Address", "Locality", "Locality Verbose", "Currency"]:
         df[col] = df[col].astype(str).str.strip()
 
@@ -130,131 +273,311 @@ def preprocess_restaurants(
     df["Currency_Clean"] = df["Currency"].replace(CURRENCY_FIXES)
     df["Country_Name"] = df["Country Code"].map(COUNTRY_CODE_MAP).fillna("Other")
 
-    # 2. Missingness flags before imputation (preserves information per ML best practices)
+    # Explicit missingness and implicit-zero anomaly flags
     df["Cuisines_Missing"] = df["Cuisines"].isna().astype(int)
     df["Is_Rated"] = (df["Aggregate rating"] > 0).astype(int)
     df["Cost_Was_Zero"] = (df["Average Cost for two"] <= 0).astype(int)
-    df["Coords_Valid"] = ((df["Latitude"] != 0) & (df["Longitude"] != 0)).astype(int)
 
-    # 3. Impute Cuisines without dropping the 9 valid US restaurants
-    n_missing_cuisines = int(df["Cuisines_Missing"].sum())
+    lat_zero = df["Latitude"] == 0
+    lon_zero = df["Longitude"] == 0
+    df["Coords_Both_Zero"] = (lat_zero & lon_zero).astype(int)
+    df["Coords_Partial_Zero"] = (lat_zero ^ lon_zero).astype(int)
+    df["Coords_Any_Zero"] = (lat_zero | lon_zero).astype(int)
+    df["Coords_Valid"] = (~(lat_zero | lon_zero)).astype(int)
+
+    # Preserve 9 unlabelled-cuisine US rows instead of dropping
     df["Cuisines_Clean"] = df["Cuisines"].apply(_clean_cuisine_string)
-    df["Cuisine_List"] = df["Cuisines_Clean"].apply(
-        lambda s: [c.strip() for c in s.split(",") if c.strip()]
-    )
+    df["Cuisine_List"] = df["Cuisines_Clean"].apply(lambda s: [c.strip() for c in s.split(",") if c.strip()])
     df["Primary_Cuisine"] = df["Cuisine_List"].apply(lambda lst: lst[0])
     df["Cuisine_Count"] = df["Cuisine_List"].apply(len)
 
-    # 4. Impute 0-cost anomalies using median non-zero cost in (Country Code, Price range)
-    positive_costs = df[df["Average Cost for two"] > 0]
-    group_cost_medians = (
-        positive_costs.groupby(["Country Code", "Price range"])["Average Cost for two"]
-        .median()
-        .to_dict()
-    )
-    country_cost_medians = (
-        positive_costs.groupby("Country Code")["Average Cost for two"].median().to_dict()
-    )
-    global_cost_median = float(positive_costs["Average Cost for two"].median())
-
-    def _impute_cost(row: pd.Series) -> float:
-        if row["Average Cost for two"] > 0:
-            return float(row["Average Cost for two"])
-        key = (row["Country Code"], row["Price range"])
-        if key in group_cost_medians:
-            return float(group_cost_medians[key])
-        return float(country_cost_medians.get(row["Country Code"], global_cost_median))
-
-    df["Cost_Imputed"] = df.apply(_impute_cost, axis=1)
-
-    # 5. Impute (0, 0) coordinates using valid city centroid (fallback to country centroid)
-    valid_geo = df[df["Coords_Valid"] == 1]
-    city_geo = valid_geo.groupby("City_Clean")[["Latitude", "Longitude"]].median().to_dict("index")
-    country_geo = valid_geo.groupby("Country Code")[["Latitude", "Longitude"]].median().to_dict("index")
-    df["Latitude_Clean"] = df["Latitude"].astype(float)
-    df["Longitude_Clean"] = df["Longitude"].astype(float)
-    invalid_geo_mask = df["Coords_Valid"] == 0
-    for idx in df.index[invalid_geo_mask]:
-        city = df.at[idx, "City_Clean"]
-        cc = df.at[idx, "Country Code"]
-        coords = city_geo.get(city) or country_geo.get(cc)
-        if coords:
-            df.at[idx, "Latitude_Clean"] = float(coords["Latitude"])
-            df.at[idx, "Longitude_Clean"] = float(coords["Longitude"])
-
-    # 6. Within-currency normalized cost (essential because 12 currencies are on different scales)
-    df["Log_Cost"] = np.log1p(df["Cost_Imputed"])
-    currency_stats = df.groupby("Currency_Clean")["Log_Cost"].agg(["mean", "std"]).fillna(0.0)
-    df["Cost_Within_Currency_Z"] = df.apply(
-        lambda r: (
-            (r["Log_Cost"] - currency_stats.loc[r["Currency_Clean"], "mean"])
-            / currency_stats.loc[r["Currency_Clean"], "std"]
-            if currency_stats.loc[r["Currency_Clean"], "std"] > 1e-8
-            else 0.0
-        ),
-        axis=1,
-    )
-    df["Cost_Percentile"] = df.groupby("Currency_Clean")["Cost_Imputed"].rank(pct=True)
-
-    # 7. Binary encoding for dining services & normalized brand name for diversity deduplication
+    # Binary service options & heuristic canonical brand key
     df["Table_Booking_Bin"] = (df["Has Table booking"].str.strip().str.lower() == "yes").astype(float)
     df["Online_Delivery_Bin"] = (df["Has Online delivery"].str.strip().str.lower() == "yes").astype(float)
-    df["Normalized_Brand"] = (
-        df["Restaurant Name"]
-        .str.lower()
-        .str.replace(r"[^a-z0-9]+", " ", regex=True)
-        .str.strip()
-    )
+    df["Canonical_Brand"] = df["Restaurant Name"].apply(extract_canonical_brand)
+    df["Normalized_Brand"] = df["Canonical_Brand"]
 
-    # 8. Bayesian credibility-weighted rating & popularity score
-    rated_mask = df["Is_Rated"] == 1
-    rated_mean = float(df.loc[rated_mask, "Aggregate rating"].mean())
-    vote_prior_m = float(df.loc[rated_mask, "Votes"].median())
+    # Price range has fixed known ordinal scale 1..4 -> deterministic [0, 1] normalization
+    df["Price_Norm"] = np.clip((df["Price range"].astype(float) - 1.0) / 3.0, 0.0, 1.0)
 
-    df["Effective_Rating"] = np.where(rated_mask, df["Aggregate rating"], rated_mean)
-    v = df["Votes"].astype(float)
-    df["Bayesian_Rating"] = (v / (v + vote_prior_m)) * df["Effective_Rating"] + (
-        vote_prior_m / (v + vote_prior_m)
-    ) * rated_mean
-    df["Log_Votes"] = np.log1p(v)
-
-    # Scale Bayesian_Rating & Log_Votes into [0, 1] for quality scoring
-    r_min, r_max = float(df["Bayesian_Rating"].min()), float(df["Bayesian_Rating"].max())
-    v_max = float(df["Log_Votes"].max())
-    norm_bayes = (df["Bayesian_Rating"] - r_min) / max(r_max - r_min, 1e-8)
-    norm_votes = df["Log_Votes"] / max(v_max, 1e-8)
-    df["Quality_Score"] = 0.80 * norm_bayes + 0.20 * norm_votes
-    df["Price_Norm"] = (df["Price range"].astype(float) - 1.0) / 3.0
-
-    # Identify constant / zero-variance columns to exclude from modeling
     constant_cols = [col for col in df_raw.columns if df_raw[col].nunique(dropna=False) <= 1]
 
-    audit = {
+    audit: dict[str, Any] = {
         "n_rows": n_rows,
-        "n_raw_cols": df_raw.shape[1],
+        "n_raw_cols": int(df_raw.shape[1]),
         "exact_duplicates": exact_dups,
         "duplicate_ids": id_dups,
-        "missing_cuisines_imputed": n_missing_cuisines,
+        "repeated_name_rows": int(df["Restaurant Name"].duplicated().sum()),
+        "missing_cuisines_imputed": int(df["Cuisines_Missing"].sum()),
         "zero_rating_unrated_count": int((df["Is_Rated"] == 0).sum()),
         "zero_cost_imputed": int(df["Cost_Was_Zero"].sum()),
-        "zero_coords_imputed": int((df["Coords_Valid"] == 0).sum()),
-        "rated_mean": rated_mean,
-        "vote_prior_m": vote_prior_m,
+        "coords_both_zero_count": int(df["Coords_Both_Zero"].sum()),
+        "coords_partial_zero_count": int(df["Coords_Partial_Zero"].sum()),
+        "coords_any_zero_count": int(df["Coords_Any_Zero"].sum()),
+        "coords_valid_count": int(df["Coords_Valid"].sum()),
         "constant_columns_excluded": constant_cols,
         "unique_cuisines": int(df["Cuisine_List"].explode().nunique()),
         "unique_cities": int(df["City_Clean"].nunique()),
         "unique_countries": int(df["Country Code"].nunique()),
+        "unique_currencies": int(df["Currency_Clean"].nunique()),
+        "unique_canonical_brands": int(df["Canonical_Brand"].nunique()),
     }
     return df, audit
 
 
+class StatisticalPreprocessor:
+    """Stage 2 Preprocessing: Fit corpus statistics STRICTLY on training data.
+
+    Learns non-zero cost medians, training valid-coordinate centroids (for macro city-level
+    fallback only—never claimed as street-level GPS), currency log-cost z-score parameters
+    and frozen training ECDFs for Cost_Percentile, Bayesian rating priors (C, m), and
+    quality normalization bounds exclusively from df_train.
+    """
+
+    def __init__(self, prior_m_override: float | None = None) -> None:
+        self.prior_m_override = prior_m_override
+        self.group_cost_medians_: dict[tuple[int, int], float] = {}
+        self.country_cost_medians_: dict[int, float] = {}
+        self.global_cost_median_: float = 1.0
+        self.city_geo_: dict[str, dict[str, float]] = {}
+        self.country_geo_: dict[int, dict[str, float]] = {}
+        self.global_geo_: dict[str, float] = {"Latitude": 0.0, "Longitude": 0.0}
+        self.currency_log_stats_: dict[str, tuple[float, float]] = {}
+        self.currency_sorted_costs_: dict[str, np.ndarray] = {}
+        self.price_tier_pct_medians_: dict[int, float] = {}
+        self.currency_tier_pct_medians_: dict[tuple[str, int], float] = {}
+        self.rated_mean_: float = 3.5
+        self.vote_prior_m_: float = 50.0
+        self.bayes_min_: float = 1.0
+        self.bayes_max_: float = 5.0
+        self.log_votes_max_: float = 1.0
+        self.is_fitted_: bool = False
+
+    def fit(self, df_train_det: pd.DataFrame) -> "StatisticalPreprocessor":
+        """Learn all statistical imputation, normalization, and credibility parameters on df_train."""
+        pos_costs = df_train_det[df_train_det["Average Cost for two"] > 0]
+        if len(pos_costs) == 0:
+            raise ValueError("Training split must contain positive cost records.")
+
+        self.group_cost_medians_ = {
+            (int(k[0]), int(k[1])): float(v)
+            for k, v in pos_costs.groupby(["Country Code", "Price range"])["Average Cost for two"].median().items()
+        }
+        self.country_cost_medians_ = {
+            int(k): float(v)
+            for k, v in pos_costs.groupby("Country Code")["Average Cost for two"].median().items()
+        }
+        self.global_cost_median_ = float(pos_costs["Average Cost for two"].median())
+
+        # Compute valid geographic centroids ONLY from valid training coordinates
+        valid_geo = df_train_det[df_train_det["Coords_Valid"] == 1]
+        self.city_geo_ = valid_geo.groupby("City_Clean")[["Latitude", "Longitude"]].median().to_dict("index")
+        self.country_geo_ = {
+            int(k): v
+            for k, v in valid_geo.groupby("Country Code")[["Latitude", "Longitude"]].median().to_dict("index").items()
+        }
+        if len(valid_geo) > 0:
+            self.global_geo_ = {
+                "Latitude": float(valid_geo["Latitude"].median()),
+                "Longitude": float(valid_geo["Longitude"].median()),
+            }
+
+        # Apply cost imputation on train to learn currency distributions without validation leakage
+        df_tmp = self._apply_cost_and_geo(df_train_det.copy())
+        df_tmp["Log_Cost"] = np.log1p(df_tmp["Cost_Imputed"])
+
+        self.currency_log_stats_ = {}
+        self.currency_sorted_costs_ = {}
+        for cur, grp in df_tmp.groupby("Currency_Clean"):
+            arr_log = grp["Log_Cost"].to_numpy(dtype=float)
+            self.currency_log_stats_[str(cur)] = (float(np.mean(arr_log)), float(np.std(arr_log, ddof=1) if len(arr_log) > 1 else 0.0))
+            self.currency_sorted_costs_[str(cur)] = np.sort(grp["Cost_Imputed"].to_numpy(dtype=float))
+
+        # Compute training percentiles using frozen training ECDF
+        df_tmp["Cost_Percentile"] = self._compute_ecdf_percentiles(df_tmp)
+        self.price_tier_pct_medians_ = {
+            int(tier): float(val)
+            for tier, val in df_tmp.groupby("Price range")["Cost_Percentile"].median().items()
+        }
+        self.currency_tier_pct_medians_ = {
+            (str(k[0]), int(k[1])): float(v)
+            for k, v in df_tmp.groupby(["Currency_Clean", "Price range"])["Cost_Percentile"].median().items()
+        }
+
+        # Bayesian credibility rating prior (computed exclusively from training rated rows)
+        rated_mask = df_tmp["Is_Rated"] == 1
+        if rated_mask.any():
+            self.rated_mean_ = float(df_tmp.loc[rated_mask, "Aggregate rating"].mean())
+            learned_m = float(df_tmp.loc[rated_mask, "Votes"].median())
+        else:
+            self.rated_mean_ = 3.5
+            learned_m = 50.0
+
+        self.vote_prior_m_ = float(self.prior_m_override) if self.prior_m_override is not None else learned_m
+        effective = np.where(rated_mask, df_tmp["Aggregate rating"].to_numpy(dtype=float), self.rated_mean_)
+        v = df_tmp["Votes"].to_numpy(dtype=float)
+        bayes = (v / (v + self.vote_prior_m_)) * effective + (self.vote_prior_m_ / (v + self.vote_prior_m_)) * self.rated_mean_
+        self.bayes_min_ = float(np.min(bayes))
+        self.bayes_max_ = float(np.max(bayes))
+        self.log_votes_max_ = float(np.max(np.log1p(v)))
+
+        self.is_fitted_ = True
+        return self
+
+    def _apply_cost_and_geo(self, df: pd.DataFrame) -> pd.DataFrame:
+        costs = df["Average Cost for two"].to_numpy(dtype=float)
+        ccs = df["Country Code"].to_numpy(dtype=int)
+        prs = df["Price range"].to_numpy(dtype=int)
+        imputed_costs = np.empty(len(df), dtype=float)
+        for i in range(len(df)):
+            if costs[i] > 0:
+                imputed_costs[i] = costs[i]
+            else:
+                key = (int(ccs[i]), int(prs[i]))
+                imputed_costs[i] = self.group_cost_medians_.get(
+                    key, self.country_cost_medians_.get(int(ccs[i]), self.global_cost_median_)
+                )
+        df["Cost_Imputed"] = imputed_costs
+
+        # Macro city-centroid GPS imputation ONLY for missing/zero-affected coordinates
+        df["Latitude_Clean"] = df["Latitude"].astype(float)
+        df["Longitude_Clean"] = df["Longitude"].astype(float)
+        df["Coords_Is_Imputed"] = (df["Coords_Valid"] == 0).astype(int)
+        for idx in df.index[df["Coords_Valid"] == 0]:
+            city = str(df.at[idx, "City_Clean"])
+            cc = int(df.at[idx, "Country Code"])
+            coords = self.city_geo_.get(city) or self.country_geo_.get(cc) or self.global_geo_
+            df.at[idx, "Latitude_Clean"] = float(coords["Latitude"])
+            df.at[idx, "Longitude_Clean"] = float(coords["Longitude"])
+        return df
+
+    def _compute_ecdf_percentiles(self, df: pd.DataFrame) -> np.ndarray:
+        """Evaluate within-currency ECDF percentiles against frozen training costs."""
+        pcts = np.full(len(df), 0.5, dtype=float)
+        costs = df["Cost_Imputed"].to_numpy(dtype=float)
+        curs = df["Currency_Clean"].astype(str).to_numpy()
+        for cur in np.unique(curs):
+            ref = self.currency_sorted_costs_.get(cur)
+            if ref is None or len(ref) == 0:
+                continue
+            mask = curs == cur
+            left = np.searchsorted(ref, costs[mask], side="left")
+            right = np.searchsorted(ref, costs[mask], side="right")
+            # Mid-rank empirical CDF mapped cleanly into (0, 1]
+            pcts[mask] = np.clip((left + right) / (2.0 * len(ref)), 0.01, 1.0)
+        return pcts
+
+    def transform(self, df_det: pd.DataFrame) -> pd.DataFrame:
+        """Transform a cleaned split using strictly frozen training statistics."""
+        if not self.is_fitted_:
+            raise RuntimeError("StatisticalPreprocessor must be fitted on training data before transform().")
+
+        df = self._apply_cost_and_geo(df_det.copy())
+        df["Log_Cost"] = np.log1p(df["Cost_Imputed"])
+
+        z_vals = np.zeros(len(df), dtype=float)
+        log_c = df["Log_Cost"].to_numpy(dtype=float)
+        curs = df["Currency_Clean"].astype(str).to_numpy()
+        for i in range(len(df)):
+            mean_l, std_l = self.currency_log_stats_.get(curs[i], (0.0, 0.0))
+            if std_l > 1e-8:
+                z_vals[i] = (log_c[i] - mean_l) / std_l
+        df["Cost_Within_Currency_Z"] = z_vals
+        df["Cost_Percentile"] = self._compute_ecdf_percentiles(df)
+
+        # Effective_Rating explicitly marks unrated items as imputed with the neutral prior C
+        rated_mask = df["Is_Rated"] == 1
+        df["Effective_Rating"] = np.where(rated_mask, df["Aggregate rating"].to_numpy(dtype=float), self.rated_mean_)
+        v = df["Votes"].to_numpy(dtype=float)
+        df["Bayesian_Rating"] = (v / (v + self.vote_prior_m_)) * df["Effective_Rating"] + (
+            self.vote_prior_m_ / (v + self.vote_prior_m_)
+        ) * self.rated_mean_
+        df["Log_Votes"] = np.log1p(v)
+
+        norm_bayes = np.clip(
+            (df["Bayesian_Rating"] - self.bayes_min_) / max(self.bayes_max_ - self.bayes_min_, 1e-8),
+            0.0,
+            1.0,
+        )
+        norm_votes = np.clip(df["Log_Votes"] / max(self.log_votes_max_, 1e-8), 0.0, 1.0)
+        df["Quality_Score"] = 0.80 * norm_bayes + 0.20 * norm_votes
+        return df
+
+    def fit_transform(self, df_train_det: pd.DataFrame) -> pd.DataFrame:
+        self.fit(df_train_det)
+        return self.transform(df_train_det)
+
+    def lookup_cost_percentile(self, cost: float, currency: str) -> float:
+        """Map an explicit monetary max_cost in `currency` onto the training percentile scale."""
+        ref = self.currency_sorted_costs_.get(currency)
+        if ref is None or len(ref) == 0:
+            return 0.5
+        rank = float(np.searchsorted(ref, cost, side="right")) / float(len(ref))
+        return float(np.clip(rank, 0.01, 1.0))
+
+
+def preprocess_restaurants(
+    df_raw: pd.DataFrame,
+    fit_indices: np.ndarray | None = None,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Convenience two-stage wrapper returning cleaned + transformed DataFrame and audit dict.
+
+    If `fit_indices` is supplied, StatisticalPreprocessor is fitted strictly on `fit_indices`
+    and applied to the full table. Modeling code should prefer calling
+    `clean_restaurants_deterministic` -> `train_test_split` -> `StatisticalPreprocessor.fit(train)`.
+    """
+    df_det, audit = clean_restaurants_deterministic(df_raw)
+    stat_prep = StatisticalPreprocessor()
+    fit_df = df_det.iloc[fit_indices] if fit_indices is not None else df_det
+    stat_prep.fit(fit_df)
+    df_out = stat_prep.transform(df_det)
+    audit["rated_mean"] = stat_prep.rated_mean_
+    audit["vote_prior_m"] = stat_prep.vote_prior_m_
+    return df_out, audit
+
+
+def _normalize_bool_pref(val: bool | str | None, field_name: str = "boolean preference") -> float | None:
+    if val is None:
+        return None
+    if isinstance(val, (bool, np.bool_)):
+        return 1.0 if bool(val) else 0.0
+    s = str(val).strip().lower()
+    if s in {"yes", "true", "1", "y"}:
+        return 1.0
+    if s in {"no", "false", "0", "n"}:
+        return 0.0
+    raise ValueError(f"Invalid value '{val}' for {field_name}. Expected bool, 'yes'/'no', or None.")
+
+
+def _parse_cuisine_pref(cuisines: list[str] | str | None) -> list[str]:
+    if cuisines is None:
+        return []
+    if isinstance(cuisines, str):
+        parsed = [c.strip() for c in cuisines.split(",") if c.strip()]
+    elif isinstance(cuisines, (list, tuple, set)):
+        parsed = [str(c).strip() for c in cuisines if str(c).strip()]
+    else:
+        raise ValueError("cuisines must be a string, sequence of strings, or None.")
+    return parsed
+
+
+def _mean_price_pref(price_range: int | list[int] | None) -> float | None:
+    if price_range is None:
+        return None
+    if isinstance(price_range, (list, tuple, set)):
+        vals = [float(p) for p in price_range]
+        return float(np.mean(vals)) if vals else None
+    return float(price_range)
+
+
 @dataclass
 class UserPreferences:
-    """Structured user criteria for content-based restaurant recommendation."""
+    """Validated user criteria for content-based restaurant recommendation."""
 
     cuisines: list[str] | str | None = None
     price_range: int | list[int] | None = None
     max_cost: float | None = None
+    budget_currency: str | None = None
     city: str | None = None
     country_code: int | None = None
     online_delivery: bool | str | None = None
@@ -273,43 +596,87 @@ class UserPreferences:
         }
     )
 
-
-def _normalize_bool_pref(val: bool | str | None) -> float | None:
-    if val is None:
-        return None
-    if isinstance(val, bool):
-        return 1.0 if val else 0.0
-    s = str(val).strip().lower()
-    if s in {"yes", "true", "1", "y"}:
-        return 1.0
-    if s in {"no", "false", "0", "n"}:
-        return 0.0
-    return None
+    def __post_init__(self) -> None:
+        validate_preferences(self)
 
 
-def _parse_cuisine_pref(cuisines: list[str] | str | None) -> list[str]:
-    if cuisines is None:
-        return []
-    if isinstance(cuisines, str):
-        return [c.strip() for c in cuisines.split(",") if c.strip()]
-    return [str(c).strip() for c in cuisines if str(c).strip()]
+def validate_preferences(prefs: UserPreferences) -> None:
+    """Strict input validation preventing silent misconfigurations across criteria."""
+    # Validate price_range
+    if prefs.price_range is not None:
+        items = (
+            list(prefs.price_range)
+            if isinstance(prefs.price_range, (list, tuple, set))
+            else [prefs.price_range]
+        )
+        if len(items) == 0:
+            raise ValueError("price_range sequence cannot be empty.")
+        for p in items:
+            if isinstance(p, bool) or not isinstance(p, (int, np.integer)) or not (1 <= int(p) <= 4):
+                raise ValueError(f"Invalid price_range '{p}'. Allowed values are integers 1, 2, 3, or 4.")
 
+    # Validate min_rating
+    if not isinstance(prefs.min_rating, (int, float, np.number)) or math.isnan(float(prefs.min_rating)):
+        raise ValueError("min_rating must be a valid number between 0.0 and 5.0.")
+    if not (0.0 <= float(prefs.min_rating) <= 5.0):
+        raise ValueError(f"min_rating={prefs.min_rating} out of valid range [0.0, 5.0].")
 
-def _mean_price_pref(price_range: int | list[int] | None) -> float | None:
-    if price_range is None:
-        return None
-    if isinstance(price_range, (list, tuple, set)):
-        vals = [float(p) for p in price_range]
-        return float(np.mean(vals)) if vals else None
-    return float(price_range)
+    # Validate monetary budget + explicit currency/country requirement
+    if prefs.max_cost is not None:
+        if (
+            isinstance(prefs.max_cost, bool)
+            or not isinstance(prefs.max_cost, (int, float, np.number))
+            or not math.isfinite(float(prefs.max_cost))
+            or float(prefs.max_cost) <= 0
+        ):
+            raise ValueError(f"max_cost must be a finite positive number, got {prefs.max_cost}.")
+        if prefs.budget_currency is None and prefs.country_code is None:
+            raise ValueError(
+                "Monetary max_cost requires budget_currency (e.g., 'INR', 'Pounds(£)', 'USD') "
+                "or country_code because local currency scales vary dramatically across the 12 currencies."
+            )
+    if prefs.budget_currency is not None:
+        prefs.budget_currency = resolve_currency_name(prefs.budget_currency)
+
+    # Validate service flags
+    _normalize_bool_pref(prefs.online_delivery, "online_delivery")
+    _normalize_bool_pref(prefs.table_booking, "table_booking")
+
+    # Validate country_code
+    if prefs.country_code is not None and (isinstance(prefs.country_code, bool) or not isinstance(prefs.country_code, (int, np.integer))):
+        raise ValueError(f"country_code must be an integer, got {prefs.country_code}.")
+
+    # Validate weights
+    if not isinstance(prefs.weights, dict) or len(prefs.weights) == 0:
+        raise ValueError("weights must be a non-empty dictionary.")
+    allowed_keys = {"cuisine", "price", "service", "location", "quality"}
+    unknown = set(prefs.weights.keys()) - allowed_keys
+    if unknown:
+        raise ValueError(f"Unknown weight keys: {sorted(unknown)}. Allowed keys: {sorted(allowed_keys)}.")
+    total_w = 0.0
+    for k, v in prefs.weights.items():
+        if not isinstance(v, (int, float, np.number)) or not math.isfinite(float(v)) or float(v) < 0:
+            raise ValueError(f"Weight '{k}' must be a finite non-negative float, got {v}.")
+        total_w += float(v)
+    if total_w <= 0.0:
+        raise ValueError("Sum of criterion weights must be strictly positive.")
+
+    # Validate cuisines format
+    _parse_cuisine_pref(prefs.cuisines)
 
 
 class ContentFeatureSpace:
-    """Encodes restaurant records and partial user preference queries into a shared feature space."""
+    """Encodes restaurant records & partial preference queries into a shared feature space.
 
-    def __init__(self, top_n_cities: int = 40) -> None:
-        self.top_n_cities = top_n_cities
-        self.top_cities_: set[str] = set()
+    Encodes ALL training cities meeting `min_city_freq` (default 1: full training city
+    coverage instead of a 40-city cutoff) and calibrates query price percentiles from
+    learned training tier medians / currency ECDFs.
+    """
+
+    def __init__(self, min_city_freq: int = 1) -> None:
+        self.min_city_freq = min_city_freq
+        self.known_cities_: set[str] = set()
+        self.city_lower_map_: dict[str, str] = {}
         self.exact_tfidf = TfidfVectorizer(
             tokenizer=_split_cuisines,
             token_pattern=None,
@@ -322,15 +689,26 @@ class ContentFeatureSpace:
         )
         self.loc_encoder = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
         self.num_scaler = MinMaxScaler()
+        self.price_tier_pct_: dict[int, float] = {}
+        self.currency_tier_pct_: dict[tuple[str, int], float] = {}
+        self.stat_prep_: StatisticalPreprocessor | None = None
         self.slices_: dict[str, slice] = {}
         self.n_features_: int = 0
 
     def _group_city(self, cities: pd.Series) -> pd.Series:
-        return cities.where(cities.isin(self.top_cities_), "Other_City")
+        return cities.where(cities.isin(self.known_cities_), "Other_City")
 
-    def fit(self, df_train: pd.DataFrame) -> "ContentFeatureSpace":
-        """Fit encoders strictly on training data to prevent any leakage."""
-        self.top_cities_ = set(df_train["City_Clean"].value_counts().head(self.top_n_cities).index)
+    def fit(
+        self,
+        df_train: pd.DataFrame,
+        stat_prep: StatisticalPreprocessor | None = None,
+    ) -> "ContentFeatureSpace":
+        """Fit encoders strictly on training data."""
+        self.stat_prep_ = stat_prep
+        counts = df_train["City_Clean"].value_counts()
+        self.known_cities_ = set(counts[counts >= self.min_city_freq].index)
+        self.city_lower_map_ = {str(c).lower(): str(c) for c in self.known_cities_}
+
         self.exact_tfidf.fit(df_train["Cuisines_Clean"])
         self.word_tfidf.fit(df_train["Cuisines_Clean"])
 
@@ -341,10 +719,17 @@ class ContentFeatureSpace:
         self.loc_encoder.fit(loc_df)
         self.num_scaler.fit(df_train[["Price_Norm", "Cost_Percentile"]])
 
+        self.price_tier_pct_ = {
+            int(k): float(v)
+            for k, v in df_train.groupby("Price range")["Cost_Percentile"].median().items()
+        }
+        self.currency_tier_pct_ = {
+            (str(k[0]), int(k[1])): float(v)
+            for k, v in df_train.groupby(["Currency_Clean", "Price range"])["Cost_Percentile"].median().items()
+        }
+
         d_exact = len(self.exact_tfidf.get_feature_names_out())
         d_word = len(self.word_tfidf.get_feature_names_out())
-        d_price = 2
-        d_service = 2
         d_loc = len(self.loc_encoder.get_feature_names_out())
 
         offset = 0
@@ -352,8 +737,8 @@ class ContentFeatureSpace:
         for name, dim in [
             ("cuisine_exact", d_exact),
             ("cuisine_word", d_word),
-            ("price", d_price),
-            ("service", d_service),
+            ("price", 2),
+            ("service", 2),
             ("location", d_loc),
         ]:
             self.slices_[name] = slice(offset, offset + dim)
@@ -362,28 +747,60 @@ class ContentFeatureSpace:
         return self
 
     def transform(self, df: pd.DataFrame) -> np.ndarray:
-        """Transform restaurant dataframe into unified L2-friendly dense feature matrix."""
+        """Transform preprocessed dataframe into unified feature matrix."""
         x_exact = self.exact_tfidf.transform(df["Cuisines_Clean"]).toarray().astype(np.float32)
         x_word = self.word_tfidf.transform(df["Cuisines_Clean"]).toarray().astype(np.float32)
-        x_price = self.num_scaler.transform(df[["Price_Norm", "Cost_Percentile"]]).astype(np.float32)
+        x_price = np.clip(self.num_scaler.transform(df[["Price_Norm", "Cost_Percentile"]]), 0.0, 1.0).astype(np.float32)
         x_service = df[["Table_Booking_Bin", "Online_Delivery_Bin"]].to_numpy(dtype=np.float32)
 
         loc_df = pd.DataFrame({
             "City_Grp": self._group_city(df["City_Clean"]).astype(str),
             "Country_Code": df["Country Code"].astype(str),
         })
-        x_loc = self.loc_encoder.transform(loc_df).astype(np.float32)
-        # Scale location one-hot so unit norm stays balanced with cuisine/price blocks
-        x_loc = x_loc / np.sqrt(2.0)
-
+        x_loc = self.loc_encoder.transform(loc_df).astype(np.float32) / np.sqrt(2.0)
         return np.hstack([x_exact, 0.35 * x_word, x_price, x_service, x_loc]).astype(np.float32)
 
-    def fit_transform(self, df_train: pd.DataFrame) -> np.ndarray:
-        self.fit(df_train)
+    def fit_transform(
+        self,
+        df_train: pd.DataFrame,
+        stat_prep: StatisticalPreprocessor | None = None,
+    ) -> np.ndarray:
+        self.fit(df_train, stat_prep=stat_prep)
         return self.transform(df_train)
 
+    def resolve_price_targets(self, prefs: UserPreferences) -> tuple[float | None, float | None]:
+        """Resolve calibrated (target_price_tier, target_cost_percentile) from training data."""
+        target_price = _mean_price_pref(prefs.price_range)
+        target_pct: float | None = None
+
+        if prefs.max_cost is not None and prefs.budget_currency and self.stat_prep_ is not None:
+            # Target an affordable cost percentile around 80% of user's ceiling in that currency
+            ceiling_pct = self.stat_prep_.lookup_cost_percentile(float(prefs.max_cost), prefs.budget_currency)
+            target_pct = float(np.clip(0.80 * ceiling_pct, 0.02, 1.0))
+
+        if target_price is not None:
+            low_t = int(np.clip(math.floor(target_price), 1, 4))
+            high_t = int(np.clip(math.ceil(target_price), 1, 4))
+            frac = float(target_price) - low_t
+
+            def _pct_for_tier(tier: int) -> float:
+                if prefs.budget_currency and (prefs.budget_currency, tier) in self.currency_tier_pct_:
+                    return self.currency_tier_pct_[(prefs.budget_currency, tier)]
+                return self.price_tier_pct_.get(tier, float((tier - 0.5) / 4.0))
+
+            inferred_pct = (1.0 - frac) * _pct_for_tier(low_t) + frac * _pct_for_tier(high_t)
+            target_pct = float(inferred_pct) if target_pct is None else 0.5 * (target_pct + float(inferred_pct))
+        elif target_pct is not None:
+            # Infer continuous tier proxy from percentile if only monetary max_cost was given
+            tiers = sorted(self.price_tier_pct_.keys())
+            if tiers:
+                tier_pcts = [self.price_tier_pct_[t] for t in tiers]
+                target_price = float(np.interp(target_pct, tier_pcts, tiers))
+
+        return target_price, target_pct
+
     def encode_query(self, prefs: UserPreferences) -> tuple[np.ndarray, dict[str, bool]]:
-        """Project UserPreferences into the exact feature space + active criterion mask."""
+        """Project UserPreferences into the calibrated feature space + active criterion mask."""
         q = np.zeros(self.n_features_, dtype=np.float32)
         active = {
             "cuisine": False,
@@ -403,16 +820,19 @@ class ContentFeatureSpace:
             )
             active["cuisine"] = True
 
-        target_price = _mean_price_pref(prefs.price_range)
-        if target_price is not None:
-            p_norm = np.clip((target_price - 1.0) / 3.0, 0.0, 1.0)
-            # Map price tier 1..4 to approximate percentile [0.23, 0.62, 0.85, 0.96]
-            p_pct = np.clip((target_price - 0.5) / 4.0, 0.05, 0.98)
-            q[self.slices_["price"]] = np.array([p_norm, p_pct], dtype=np.float32)
+        target_price, target_pct = self.resolve_price_targets(prefs)
+        if target_price is not None and target_pct is not None:
+            p_norm = float(np.clip((target_price - 1.0) / 3.0, 0.0, 1.0))
+            scaled_pair = np.clip(
+                self.num_scaler.transform(pd.DataFrame({"Price_Norm": [p_norm], "Cost_Percentile": [target_pct]}))[0],
+                0.0,
+                1.0,
+            )
+            q[self.slices_["price"]] = scaled_pair.astype(np.float32)
             active["price"] = True
 
-        tb = _normalize_bool_pref(prefs.table_booking)
-        od = _normalize_bool_pref(prefs.online_delivery)
+        tb = _normalize_bool_pref(prefs.table_booking, "table_booking")
+        od = _normalize_bool_pref(prefs.online_delivery, "online_delivery")
         if tb is not None or od is not None:
             q[self.slices_["service"]] = np.array(
                 [tb if tb is not None else 0.5, od if od is not None else 0.5],
@@ -421,8 +841,9 @@ class ContentFeatureSpace:
             active["service"] = True
 
         if prefs.city or prefs.country_code is not None:
-            city_val = prefs.city if (prefs.city and prefs.city in self.top_cities_) else "Other_City"
-            cc_val = str(prefs.country_code) if prefs.country_code is not None else "UNKNOWN"
+            city_key = str(prefs.city).strip().lower() if prefs.city else ""
+            city_val = self.city_lower_map_.get(city_key, "Other_City") if city_key else "Other_City"
+            cc_val = str(int(prefs.country_code)) if prefs.country_code is not None else "UNKNOWN"
             loc_df = pd.DataFrame({"City_Grp": [city_val], "Country_Code": [cc_val]})
             q_loc = self.loc_encoder.transform(loc_df)[0].astype(np.float32) / np.sqrt(2.0)
             q[self.slices_["location"]] = q_loc
@@ -441,6 +862,45 @@ def _row_cosine_block(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return (b @ a) / denom
 
 
+def _build_denoising_autoencoder(in_dim: int, latent_dim: int = 32):
+    """Instantiate PyTorch DenoisingContentAutoencoder (shared by train and load)."""
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+
+    class DenoisingContentAutoencoder(nn.Module):
+        def __init__(self, d_in: int, d_lat: int = 32) -> None:
+            super().__init__()
+            self.encoder = nn.Sequential(
+                nn.Linear(d_in, 256),
+                nn.LayerNorm(256),
+                nn.GELU(),
+                nn.Dropout(0.15),
+                nn.Linear(256, 128),
+                nn.LayerNorm(128),
+                nn.GELU(),
+                nn.Linear(128, d_lat),
+            )
+            self.decoder = nn.Sequential(
+                nn.Linear(d_lat, 128),
+                nn.LayerNorm(128),
+                nn.GELU(),
+                nn.Linear(128, 256),
+                nn.LayerNorm(256),
+                nn.GELU(),
+                nn.Linear(256, d_in),
+            )
+
+        def encode(self, x: torch.Tensor) -> torch.Tensor:
+            return F.normalize(self.encoder(x), p=2, dim=-1)
+
+        def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+            z = self.encode(x)
+            return self.decoder(z), z
+
+    return DenoisingContentAutoencoder(in_dim, latent_dim)
+
+
 def _build_neural_models(
     X_train: np.ndarray,
     X_val: np.ndarray,
@@ -452,10 +912,9 @@ def _build_neural_models(
     seed: int = 42,
     epochs: int = 20,
 ) -> dict[str, Any]:
-    """Train both PyTorch Denoising Autoencoder and Keras/TensorFlow Dual-Head Encoder."""
+    """Train PyTorch Denoising Autoencoder & Keras Multi-Task Network strictly on X_train."""
     import keras
     import torch
-    import torch.nn as nn
     import torch.nn.functional as F
     from torch.utils.data import DataLoader, TensorDataset
 
@@ -463,43 +922,9 @@ def _build_neural_models(
     torch.manual_seed(seed)
     keras.utils.set_random_seed(seed)
 
-    input_dim = X_train.shape[1]
-
-    # --- 1. PyTorch Denoising Representation Autoencoder ---
-    class DenoisingContentAutoencoder(nn.Module):
-        def __init__(self, in_dim: int, latent_dim: int = 32) -> None:
-            super().__init__()
-            self.encoder = nn.Sequential(
-                nn.Linear(in_dim, 256),
-                nn.LayerNorm(256),
-                nn.GELU(),
-                nn.Dropout(0.15),
-                nn.Linear(256, 128),
-                nn.LayerNorm(128),
-                nn.GELU(),
-                nn.Linear(128, latent_dim),
-            )
-            self.decoder = nn.Sequential(
-                nn.Linear(latent_dim, 128),
-                nn.LayerNorm(128),
-                nn.GELU(),
-                nn.Linear(128, 256),
-                nn.LayerNorm(256),
-                nn.GELU(),
-                nn.Linear(256, in_dim),
-            )
-
-        def encode(self, x: torch.Tensor) -> torch.Tensor:
-            z = self.encoder(x)
-            return F.normalize(z, p=2, dim=-1)
-
-        def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-            z = self.encode(x)
-            recon = self.decoder(z)
-            return recon, z
+    input_dim = int(X_train.shape[1])
 
     def _mask_random_blocks(batch_x: torch.Tensor) -> torch.Tensor:
-        """Simulate partial user preference queries during training by masking optional blocks."""
         noisy = batch_x.clone()
         bsz = noisy.size(0)
         for blk in ["price", "service", "location"]:
@@ -508,17 +933,12 @@ def _build_neural_models(
             noisy[:, sl] = noisy[:, sl] * (1.0 - drop_mask)
         return noisy
 
-    torch_model = DenoisingContentAutoencoder(input_dim, latent_dim=32)
+    torch_model = _build_denoising_autoencoder(input_dim, latent_dim=32)
     optimizer = torch.optim.AdamW(torch_model.parameters(), lr=2.5e-3, weight_decay=1e-4)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
-    train_loader = DataLoader(
-        TensorDataset(torch.from_numpy(X_train)),
-        batch_size=256,
-        shuffle=True,
-    )
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(epochs, 1))
+    train_loader = DataLoader(TensorDataset(torch.from_numpy(X_train)), batch_size=256, shuffle=True)
     x_val_t = torch.from_numpy(X_val)
 
-    # Emphasize cuisine fidelity over sparse location one-hot dimensions during reconstruction
     feat_weights = torch.ones(input_dim, dtype=torch.float32)
     feat_weights[slices["cuisine_exact"]] = 3.0
     feat_weights[slices["cuisine_word"]] = 1.5
@@ -538,8 +958,7 @@ def _build_neural_models(
         torch_model.train()
         running = 0.0
         for (xb,) in train_loader:
-            noisy_xb = _mask_random_blocks(xb)
-            recon, _ = torch_model(noisy_xb)
+            recon, _ = torch_model(_mask_random_blocks(xb))
             loss = _weighted_recon_loss(recon, xb)
             optimizer.zero_grad()
             loss.backward()
@@ -555,8 +974,7 @@ def _build_neural_models(
         torch_history["val_loss"].append(v_loss)
     torch_train_s = time.perf_counter() - t0
 
-    # --- 2. Keras (TensorFlow/Torch Backend) Multi-Task Content & Quality Network ---
-    # Reconstructs full content profile (cuisines + price + service + location) AND predicts quality/price
+    # --- 2. Keras Multi-Task Content, Quality & Price Network ---
     inp = keras.Input(shape=(input_dim,), name="content_features")
     x_noisy = keras.layers.Dropout(0.12, name="query_mask_dropout")(inp)
     h = keras.layers.Dense(192, activation="relu")(x_noisy)
@@ -580,19 +998,10 @@ def _build_neural_models(
     keras_embedder = keras.Model(inputs=inp, outputs=norm_emb, name="KerasEmbedder")
     keras_model.compile(
         optimizer=keras.optimizers.Adam(learning_rate=2.0e-3),
-        loss={
-            "recon_head": "mse",
-            "quality_head": "mse",
-            "price_head": "mse",
-        },
-        loss_weights={
-            "recon_head": 1.0,
-            "quality_head": 0.12,
-            "price_head": 0.12,
-        },
+        loss={"recon_head": "mse", "quality_head": "mse", "price_head": "mse"},
+        loss_weights={"recon_head": 1.0, "quality_head": 0.12, "price_head": 0.12},
     )
 
-    # Create partially masked training inputs so Keras handles partial user queries natively
     rng = np.random.default_rng(seed)
     X_train_masked = X_train.copy()
     for blk in ["price", "service", "location"]:
@@ -600,8 +1009,6 @@ def _build_neural_models(
         mask_rows = rng.random(len(X_train_masked)) < 0.30
         X_train_masked[mask_rows, sl] = 0.0
 
-    # Up-weight cuisine columns in reconstruction target slightly by scaling target & output?
-    # Keep targets exact X_train/X_val for honest MSE reporting!
     t1 = time.perf_counter()
     hist = keras_model.fit(
         X_train_masked,
@@ -616,11 +1023,19 @@ def _build_neural_models(
     )
     keras_train_s = time.perf_counter() - t1
 
-    _, val_pred_qual, _ = keras_model.predict(X_val, verbose=0)
-    keras_val_rmse = float(np.sqrt(mean_squared_error(y_val_qual, val_pred_qual.ravel())))
-    keras_val_r2 = float(r2_score(y_val_qual, val_pred_qual.ravel()))
+    val_recon_k, val_pred_qual, val_pred_price = keras_model.predict(X_val, verbose=0)
+    vp_q = val_pred_qual.ravel()
+    vp_p = val_pred_price.ravel()
+    keras_val_recon_mse = float(np.mean((val_recon_k - X_val) ** 2))
+    keras_val_rmse = float(np.sqrt(mean_squared_error(y_val_qual, vp_q)))
+    keras_val_r2 = float(r2_score(y_val_qual, vp_q))
+    keras_val_spearman = float(spearmanr(y_val_qual, vp_q).statistic)
+    keras_price_rmse = float(np.sqrt(mean_squared_error(y_val_price, vp_p)))
+    keras_price_mae = float(mean_absolute_error(y_val_price, vp_p))
 
     return {
+        "input_dim": input_dim,
+        "keras_backend": str(keras.backend.backend()),
         "torch_model": torch_model,
         "torch_history": torch_history,
         "torch_train_seconds": torch_train_s,
@@ -628,20 +1043,28 @@ def _build_neural_models(
         "keras_embedder": keras_embedder,
         "keras_history": {k: [float(v) for v in vals] for k, vals in hist.history.items()},
         "keras_train_seconds": keras_train_s,
+        "keras_val_recon_mse": keras_val_recon_mse,
         "keras_val_rmse": keras_val_rmse,
         "keras_val_r2": keras_val_r2,
+        "keras_val_spearman": keras_val_spearman,
+        "keras_price_rmse": keras_price_rmse,
+        "keras_price_mae": keras_price_mae,
     }
 
 
 class RestaurantRecommenderSystem:
-    """Unified multi-model content-based restaurant recommender."""
+    """Unified, leakage-free multi-model content-based restaurant recommender."""
 
-    def __init__(self, random_state: int = 42) -> None:
+    def __init__(self, random_state: int = 42, min_city_freq: int = 1) -> None:
         self.random_state = random_state
+        self.min_city_freq = min_city_freq
+        self.dataset_sha256: str = ""
         self.df_raw: pd.DataFrame | None = None
+        self.df_clean: pd.DataFrame | None = None
         self.df: pd.DataFrame | None = None
         self.audit: dict[str, Any] = {}
-        self.feature_space = ContentFeatureSpace(top_n_cities=40)
+        self.stat_preprocessor = StatisticalPreprocessor()
+        self.feature_space = ContentFeatureSpace(min_city_freq=min_city_freq)
         self.X_all: np.ndarray | None = None
         self.X_train: np.ndarray | None = None
         self.X_val: np.ndarray | None = None
@@ -650,21 +1073,26 @@ class RestaurantRecommenderSystem:
         self.Z_torch: np.ndarray | None = None
         self.Z_keras: np.ndarray | None = None
         self.keras_pred_quality: np.ndarray | None = None
+        self.keras_pred_price: np.ndarray | None = None
         self.neural_artifacts: dict[str, Any] = {}
         self.nn_index: NearestNeighbors | None = None
         self.kmeans_model: KMeans | None = None
         self.pca_2d: np.ndarray | None = None
         self.cluster_silhouette: dict[int, float] = {}
+        self.last_query_meta_: dict[str, Any] = {}
 
     def fit(self, csv_path: str | Path | None = None, epochs: int = 20) -> "RestaurantRecommenderSystem":
-        """Load dataset, preprocess, split cleanly, fit Sklearn/PyTorch/Keras models."""
+        """Strictly sequential pipeline: clean -> split -> train-only fit -> transform -> train."""
         resolved = resolve_dataset_path(csv_path)
+        self.dataset_sha256 = compute_file_sha256(resolved)
         self.df_raw = pd.read_csv(resolved, encoding="utf-8-sig")
-        self.df, self.audit = preprocess_restaurants(self.df_raw)
 
-        # Stratified train/val split before fitting encoders & neural models (zero leakage)
-        strat_col = self.df["Price range"].astype(str) + "_" + self.df["Is_Rated"].astype(str)
-        idx_all = np.arange(len(self.df))
+        # Step 1: Deterministic row-level cleaning (zero global statistics)
+        self.df_clean, self.audit = clean_restaurants_deterministic(self.df_raw)
+
+        # Step 2: Stratified train/validation split BEFORE fitting ANY statistic or encoder
+        strat_col = self.df_clean["Price range"].astype(str) + "_" + self.df_clean["Is_Rated"].astype(str)
+        idx_all = np.arange(len(self.df_clean))
         train_idx, val_idx = train_test_split(
             idx_all,
             test_size=0.20,
@@ -674,18 +1102,29 @@ class RestaurantRecommenderSystem:
         self.train_idx = train_idx
         self.val_idx = val_idx
 
-        df_train = self.df.iloc[train_idx]
-        df_val = self.df.iloc[val_idx]
+        df_train_det = self.df_clean.iloc[train_idx]
+        df_val_det = self.df_clean.iloc[val_idx]
 
-        self.X_train = self.feature_space.fit_transform(df_train)
+        # Step 3: Stage 2 statistical preprocessing fitted strictly on df_train_det
+        df_train = self.stat_preprocessor.fit_transform(df_train_det)
+        df_val = self.stat_preprocessor.transform(df_val_det)
+        self.df = self.stat_preprocessor.transform(self.df_clean)
+
+        self.audit["rated_mean"] = self.stat_preprocessor.rated_mean_
+        self.audit["vote_prior_m"] = self.stat_preprocessor.vote_prior_m_
+        self.audit["train_rows"] = len(train_idx)
+        self.audit["val_rows"] = len(val_idx)
+        self.audit["dataset_sha256"] = self.dataset_sha256
+
+        # Step 4: Content feature encoders fitted strictly on df_train
+        self.X_train = self.feature_space.fit_transform(df_train, stat_prep=self.stat_preprocessor)
         self.X_val = self.feature_space.transform(df_val)
         self.X_all = self.feature_space.transform(self.df)
 
-        # NearestNeighbors index on full content space for fast "More Like This"
         self.nn_index = NearestNeighbors(metric="cosine", algorithm="brute")
         self.nn_index.fit(self.X_all)
 
-        # Fit neural representation models on train split, evaluate on val split
+        # Step 5: Train neural representation models strictly on X_train, validate on X_val
         y_train_qual = df_train["Quality_Score"].to_numpy(dtype=np.float32)
         y_val_qual = df_val["Quality_Score"].to_numpy(dtype=np.float32)
         y_train_price = df_train["Price_Norm"].to_numpy(dtype=np.float32)
@@ -703,9 +1142,17 @@ class RestaurantRecommenderSystem:
             epochs=epochs,
         )
 
-        # Precompute normalized latent embeddings for all 9,551 restaurants
+        # Compute latent embeddings & multi-task quality/price head predictions for the catalog
+        self._refresh_neural_catalog_cache()
+
+        # Step 6: Market segmentation clustering fitted on training features only, applied to all
+        self._fit_clusters()
+        return self
+
+    def _refresh_neural_catalog_cache(self) -> None:
         import torch
 
+        assert self.X_all is not None and self.neural_artifacts
         torch_model = self.neural_artifacts["torch_model"]
         torch_model.eval()
         with torch.no_grad():
@@ -714,69 +1161,116 @@ class RestaurantRecommenderSystem:
         keras_embedder = self.neural_artifacts["keras_embedder"]
         keras_model = self.neural_artifacts["keras_model"]
         self.Z_keras = keras_embedder.predict(self.X_all, verbose=0)
-        _, pred_q, _ = keras_model.predict(self.X_all, verbose=0)
+        _, pred_q, pred_p = keras_model.predict(self.X_all, verbose=0)
         self.keras_pred_quality = pred_q.ravel()
+        self.keras_pred_price = pred_p.ravel()
 
-        # Fit K-Means segmentation + 2D PCA for culinary/pricing cluster analysis
-        self._fit_clusters()
-        return self
+    def _cluster_inputs(self, X_mat: np.ndarray, df_part: pd.DataFrame) -> np.ndarray:
+        sl = self.feature_space.slices_
+        return np.hstack([
+            X_mat[:, sl["cuisine_exact"]],
+            X_mat[:, sl["price"]],
+            X_mat[:, sl["service"]],
+            df_part[["Quality_Score"]].to_numpy(dtype=np.float32),
+        ])
 
     def _fit_clusters(self) -> None:
-        """Identify optimal restaurant segments using silhouette score and 2D PCA."""
-        assert self.X_all is not None and self.df is not None
-        # Cluster on core culinary + price + service + quality profile
-        sl = self.feature_space.slices_
-        cluster_matrix = np.hstack([
-            self.X_all[:, sl["cuisine_exact"]],
-            self.X_all[:, sl["price"]],
-            self.X_all[:, sl["service"]],
-            self.df[["Quality_Score"]].to_numpy(dtype=np.float32),
-        ])
-        pca = PCA(n_components=min(20, cluster_matrix.shape[1]), random_state=self.random_state)
-        reduced = pca.fit_transform(cluster_matrix)
-        self.pca_2d = reduced[:, :2]
+        """Fit PCA + KMeans strictly on training records, then assign cluster labels to all."""
+        assert self.X_train is not None and self.X_all is not None and self.df is not None and self.train_idx is not None
+        df_train = self.df.iloc[self.train_idx]
+        train_mat = self._cluster_inputs(self.X_train, df_train)
+        all_mat = self._cluster_inputs(self.X_all, self.df)
+
+        pca = PCA(n_components=min(20, train_mat.shape[1]), random_state=self.random_state)
+        reduced_train = pca.fit_transform(train_mat)
+        reduced_all = pca.transform(all_mat)
+        self.pca_2d = reduced_all[:, :2]
 
         sample_idx = np.random.default_rng(self.random_state).choice(
-            len(reduced), size=min(2500, len(reduced)), replace=False
+            len(reduced_train), size=min(2500, len(reduced_train)), replace=False
         )
         best_k, best_score = 4, -1.0
+        self.cluster_silhouette = {}
         for k in range(3, 8):
             km = KMeans(n_clusters=k, n_init=10, random_state=self.random_state)
-            labels = km.fit_predict(reduced)
-            score = float(silhouette_score(reduced[sample_idx], labels[sample_idx]))
+            labels = km.fit_predict(reduced_train)
+            score = float(silhouette_score(reduced_train[sample_idx], labels[sample_idx]))
             self.cluster_silhouette[k] = score
             if score > best_score:
                 best_score = score
                 best_k = k
 
         self.kmeans_model = KMeans(n_clusters=best_k, n_init=10, random_state=self.random_state)
-        self.df["Cluster"] = self.kmeans_model.fit_predict(reduced)
+        self.kmeans_model.fit(reduced_train)
+        self.df["Cluster"] = self.kmeans_model.predict(reduced_all)
         self.df["PCA_1"] = self.pca_2d[:, 0]
         self.df["PCA_2"] = self.pca_2d[:, 1]
 
     def _apply_filters(self, prefs: UserPreferences) -> np.ndarray:
-        """Build boolean mask for hard eligibility filters."""
+        """Build boolean mask for explicit hard eligibility constraints."""
         assert self.df is not None
         mask = np.ones(len(self.df), dtype=bool)
         if prefs.min_rating > 0:
-            mask &= (self.df["Aggregate rating"] >= prefs.min_rating).to_numpy()
+            mask &= (self.df["Aggregate rating"] >= float(prefs.min_rating)).to_numpy()
         if prefs.strict_city and prefs.city:
             mask &= (self.df["City_Clean"].str.lower() == prefs.city.strip().lower()).to_numpy()
-        if prefs.country_code is not None and prefs.strict_city:
-            mask &= (self.df["Country Code"] == prefs.country_code).to_numpy()
+        if prefs.country_code is not None and (prefs.strict_city or prefs.max_cost is not None):
+            mask &= (self.df["Country Code"] == int(prefs.country_code)).to_numpy()
         if prefs.max_cost is not None:
-            mask &= (self.df["Cost_Imputed"] <= prefs.max_cost).to_numpy()
+            if prefs.budget_currency is not None:
+                mask &= (self.df["Currency_Clean"] == prefs.budget_currency).to_numpy()
+            mask &= (self.df["Cost_Imputed"] <= float(prefs.max_cost)).to_numpy()
         if prefs.strict_services:
-            od = _normalize_bool_pref(prefs.online_delivery)
-            tb = _normalize_bool_pref(prefs.table_booking)
+            od = _normalize_bool_pref(prefs.online_delivery, "online_delivery")
+            tb = _normalize_bool_pref(prefs.table_booking, "table_booking")
             if od is not None:
                 mask &= (self.df["Online_Delivery_Bin"] == od).to_numpy()
             if tb is not None:
                 mask &= (self.df["Table_Booking_Bin"] == tb).to_numpy()
         return mask
 
+    def diagnose_empty_filters(self, prefs: UserPreferences) -> list[str]:
+        """Identify which constraint(s) eliminated all eligible candidates."""
+        assert self.df is not None
+        causes: list[str] = []
+        if prefs.strict_city and prefs.city:
+            cnt = int((self.df["City_Clean"].str.lower() == prefs.city.strip().lower()).sum())
+            if cnt == 0:
+                causes.append(f"city='{prefs.city}' (0 restaurants in catalog)")
+        if prefs.country_code is not None and (prefs.strict_city or prefs.max_cost is not None):
+            cnt = int((self.df["Country Code"] == int(prefs.country_code)).sum())
+            if cnt == 0:
+                causes.append(f"country_code={prefs.country_code} (0 restaurants)")
+        if prefs.max_cost is not None:
+            m_cur = (
+                (self.df["Currency_Clean"] == prefs.budget_currency)
+                if prefs.budget_currency
+                else (self.df["Country Code"] == int(prefs.country_code))
+            )
+            if int((m_cur & (self.df["Cost_Imputed"] <= float(prefs.max_cost))).sum()) == 0:
+                causes.append(
+                    f"max_cost={prefs.max_cost} in currency/country "
+                    f"{prefs.budget_currency or prefs.country_code} (0 matches)"
+                )
+        if prefs.min_rating > 0:
+            if int((self.df["Aggregate rating"] >= float(prefs.min_rating)).sum()) == 0:
+                causes.append(f"min_rating>={prefs.min_rating} (0 matches)")
+        if not causes:
+            causes.append("combined strict filters yielded 0 intersecting restaurants")
+        return causes
+
+    def _simple_tfidf_scores(self, prefs: UserPreferences) -> np.ndarray:
+        """Simpler single-criterion TF-IDF cuisine cosine baseline."""
+        assert self.df is not None and self.X_all is not None
+        q, active = self.feature_space.encode_query(prefs)
+        if not active["cuisine"]:
+            return np.zeros(len(self.df), dtype=np.float32)
+        sl = self.feature_space.slices_
+        c_slice = slice(sl["cuisine_exact"].start, sl["cuisine_exact"].stop)
+        return _row_cosine_block(q[c_slice], self.X_all[:, c_slice])
+
     def _sklearn_scores(self, prefs: UserPreferences) -> np.ndarray:
-        """Compute interpretable block-weighted cosine similarity + quality score."""
+        """Compute interpretable block-weighted cosine similarity using tier + Cost_Percentile."""
         assert self.df is not None and self.X_all is not None
         q, active = self.feature_space.encode_query(prefs)
         sl = self.feature_space.slices_
@@ -789,20 +1283,23 @@ class RestaurantRecommenderSystem:
         if active["cuisine"]:
             c_slice = slice(sl["cuisine_exact"].start, sl["cuisine_word"].stop)
             sim_c = _row_cosine_block(q[c_slice], self.X_all[:, c_slice])
-            total += w.get("cuisine", 0.45) * sim_c
-            active_weight_sum += w.get("cuisine", 0.45)
+            total += float(w.get("cuisine", 0.40)) * sim_c
+            active_weight_sum += float(w.get("cuisine", 0.40))
 
-        # 2. Price tier proximity: 1 - |price_i - price_u| / 3
-        target_p = _mean_price_pref(prefs.price_range)
-        if target_p is not None:
+        # 2. Calibrated price similarity blending Price Range tier (65%) + Cost_Percentile (35%)
+        target_p, target_pct = self.feature_space.resolve_price_targets(prefs)
+        if target_p is not None and target_pct is not None:
             p_diff = np.abs(self.df["Price range"].to_numpy(dtype=np.float32) - float(target_p))
-            sim_p = np.clip(1.0 - p_diff / 3.0, 0.0, 1.0)
-            total += w.get("price", 0.20) * sim_p
-            active_weight_sum += w.get("price", 0.20)
+            tier_sim = np.clip(1.0 - p_diff / 3.0, 0.0, 1.0)
+            pct_diff = np.abs(self.df["Cost_Percentile"].to_numpy(dtype=np.float32) - float(target_pct))
+            pct_sim = np.clip(1.0 - pct_diff, 0.0, 1.0)
+            sim_p = 0.65 * tier_sim + 0.35 * pct_sim
+            total += float(w.get("price", 0.18)) * sim_p
+            active_weight_sum += float(w.get("price", 0.18))
 
-        # 3. Service flag alignment
-        tb = _normalize_bool_pref(prefs.table_booking)
-        od = _normalize_bool_pref(prefs.online_delivery)
+        # 3. Dining service alignment
+        tb = _normalize_bool_pref(prefs.table_booking, "table_booking")
+        od = _normalize_bool_pref(prefs.online_delivery, "online_delivery")
         if tb is not None or od is not None:
             srv_scores = []
             if tb is not None:
@@ -810,25 +1307,25 @@ class RestaurantRecommenderSystem:
             if od is not None:
                 srv_scores.append((self.df["Online_Delivery_Bin"].to_numpy(dtype=np.float32) == od).astype(np.float32))
             sim_s = np.mean(srv_scores, axis=0)
-            total += w.get("service", 0.12) * sim_s
-            active_weight_sum += w.get("service", 0.12)
+            total += float(w.get("service", 0.12)) * sim_s
+            active_weight_sum += float(w.get("service", 0.12))
 
         # 4. Location alignment (exact city = 1.0, same country = 0.4, else 0.0)
         if prefs.city or prefs.country_code is not None:
             sim_l = np.zeros(len(self.df), dtype=np.float32)
             if prefs.country_code is not None:
-                sim_l = np.where(self.df["Country Code"] == prefs.country_code, 0.4, 0.0).astype(np.float32)
+                sim_l = np.where(self.df["Country Code"] == int(prefs.country_code), 0.4, 0.0).astype(np.float32)
             if prefs.city:
                 city_match = (self.df["City_Clean"].str.lower() == prefs.city.strip().lower()).to_numpy()
                 if city_match.any():
                     inferred_cc = int(self.df.loc[city_match, "Country Code"].mode().iloc[0])
                     sim_l = np.where(self.df["Country Code"] == inferred_cc, 0.4, sim_l).astype(np.float32)
                 sim_l = np.where(city_match, 1.0, sim_l).astype(np.float32)
-            total += w.get("location", 0.13) * sim_l
-            active_weight_sum += w.get("location", 0.13)
+            total += float(w.get("location", 0.12)) * sim_l
+            active_weight_sum += float(w.get("location", 0.12))
 
-        # 5. Quality credibility prior
-        w_q = w.get("quality", 0.10)
+        # 5. Bayesian quality credibility prior
+        w_q = float(w.get("quality", 0.18))
         total += w_q * self.df["Quality_Score"].to_numpy(dtype=np.float32)
         active_weight_sum += w_q
 
@@ -848,60 +1345,75 @@ class RestaurantRecommenderSystem:
         return 0.85 * latent_cos + 0.15 * self.df["Quality_Score"].to_numpy(dtype=np.float32)
 
     def _keras_scores(self, prefs: UserPreferences) -> np.ndarray:
-        """Encode user preferences through Keras Neural Network & score with quality calibration."""
-        assert self.Z_keras is not None and self.df is not None and self.keras_pred_quality is not None
+        """Encode preferences via Keras Multi-Task Net using recon embedding + quality + price heads."""
+        assert (
+            self.Z_keras is not None
+            and self.df is not None
+            and self.keras_pred_quality is not None
+            and self.keras_pred_price is not None
+        )
         q, _ = self.feature_space.encode_query(prefs)
         keras_embedder = self.neural_artifacts["keras_embedder"]
         z_q = keras_embedder.predict(q.reshape(1, -1), verbose=0)[0]
         latent_cos = np.clip((self.Z_keras @ z_q + 1.0) / 2.0, 0.0, 1.0)
+
+        target_p, _ = self.feature_space.resolve_price_targets(prefs)
+        if target_p is not None:
+            target_p_norm = float(np.clip((target_p - 1.0) / 3.0, 0.0, 1.0))
+            price_head_align = np.clip(1.0 - np.abs(self.keras_pred_price - target_p_norm), 0.0, 1.0)
+            return (
+                0.70 * latent_cos
+                + 0.12 * price_head_align
+                + 0.09 * self.keras_pred_quality
+                + 0.09 * self.df["Quality_Score"].to_numpy(dtype=np.float32)
+            )
         return (
             0.80 * latent_cos
             + 0.10 * self.keras_pred_quality
             + 0.10 * self.df["Quality_Score"].to_numpy(dtype=np.float32)
         )
 
-    def recommend(
-        self,
-        prefs: UserPreferences,
-        top_k: int = 10,
-        model: str = "sklearn",
-    ) -> pd.DataFrame:
-        """Return top-K recommended restaurants matching user preferences."""
+    def _score_matrix_for_model(self, prefs: UserPreferences, model_key: str) -> np.ndarray:
         assert self.df is not None
-        model_key = model.lower().strip()
         if model_key == "popularity":
-            scores = self.df["Quality_Score"].to_numpy(dtype=np.float32)
-        elif model_key == "sklearn":
-            scores = self._sklearn_scores(prefs)
-        elif model_key == "pytorch":
-            scores = self._pytorch_scores(prefs)
-        elif model_key == "keras":
-            scores = self._keras_scores(prefs)
-        else:
-            raise ValueError(f"Unknown model '{model}'. Choose: popularity, sklearn, pytorch, keras.")
+            return self.df["Quality_Score"].to_numpy(dtype=np.float32)
+        if model_key == "simple_tfidf":
+            return self._simple_tfidf_scores(prefs)
+        if model_key == "sklearn":
+            return self._sklearn_scores(prefs)
+        if model_key == "pytorch":
+            return self._pytorch_scores(prefs)
+        if model_key == "keras":
+            return self._keras_scores(prefs)
+        raise ValueError(
+            f"Unknown model '{model_key}'. Choose: popularity, simple_tfidf, sklearn, pytorch, keras."
+        )
 
-        eligible_mask = self._apply_filters(prefs)
-        candidate_idx = np.where(eligible_mask)[0]
-        if len(candidate_idx) == 0:
-            # Graceful fallback if strict filters match nothing
-            candidate_idx = np.arange(len(self.df))
-
-        ordered = candidate_idx[np.argsort(-scores[candidate_idx])]
-
-        if prefs.diverse_brands:
-            seen_brands: set[str] = set()
-            selected: list[int] = []
-            for idx in ordered:
-                brand = str(self.df.iloc[idx]["Normalized_Brand"])
-                if brand not in seen_brands:
-                    seen_brands.add(brand)
-                    selected.append(int(idx))
+    def _select_top_indices(
+        self,
+        ordered_candidates: np.ndarray,
+        top_k: int,
+        diverse_brands: bool,
+    ) -> list[int]:
+        assert self.df is not None
+        if not diverse_brands:
+            return ordered_candidates[:top_k].tolist()
+        seen_brands: set[str] = set()
+        selected: list[int] = []
+        brands = self.df["Canonical_Brand"].to_numpy()
+        for idx in ordered_candidates:
+            brand = str(brands[idx])
+            if brand not in seen_brands:
+                seen_brands.add(brand)
+                selected.append(int(idx))
                 if len(selected) >= top_k:
                     break
-            top_idx = selected
-        else:
-            top_idx = ordered[:top_k].tolist()
+        return selected
 
+    def _format_recommendations(self, top_idx: list[int], scores: np.ndarray) -> pd.DataFrame:
+        assert self.df is not None
+        if not top_idx:
+            return pd.DataFrame(columns=RECOMMENDATION_OUTPUT_COLUMNS)
         cols = [
             "Restaurant ID",
             "Restaurant Name",
@@ -917,6 +1429,7 @@ class RestaurantRecommenderSystem:
             "Rating text",
             "Votes",
             "Bayesian_Rating",
+            "Coords_Is_Imputed",
         ]
         res = self.df.iloc[top_idx][cols].copy()
         res = res.rename(columns={
@@ -928,32 +1441,174 @@ class RestaurantRecommenderSystem:
         res.insert(0, "Rank", range(1, len(res) + 1))
         return res.reset_index(drop=True)
 
+    def recommend(
+        self,
+        prefs: UserPreferences,
+        top_k: int = 10,
+        model: str = "sklearn",
+        relax_on_empty: bool = False,
+        candidate_indices: np.ndarray | None = None,
+    ) -> pd.DataFrame:
+        """Return top-K recommended restaurants matching user preferences.
+
+        Strict constraint guarantees:
+        - By default (`relax_on_empty=False`), if hard filters return 0 matches, NO silent
+          fallback is performed; an explicit empty DataFrame is returned and diagnostics
+          are stored in `self.last_query_meta_`.
+        - Even when `relax_on_empty=True` is explicitly passed, `strict_city` and monetary
+          currency boundaries are NEVER silently overridden; only optional rating/service
+          or tier refinements can relax, and relaxed rules are explicitly logged in
+          `self.last_query_meta_["relaxed_constraints"]`.
+        """
+        assert self.df is not None
+        validate_preferences(prefs)
+        if not isinstance(top_k, (int, np.integer)) or int(top_k) < 1:
+            raise ValueError(f"top_k must be a positive integer, got {top_k}.")
+        top_k = int(top_k)
+
+        model_key = model.lower().strip()
+        scores = self._score_matrix_for_model(prefs, model_key)
+
+        eligible_mask = self._apply_filters(prefs)
+        if candidate_indices is not None:
+            pool_mask = np.zeros(len(self.df), dtype=bool)
+            pool_mask[candidate_indices] = True
+            eligible_mask &= pool_mask
+
+        candidate_idx = np.where(eligible_mask)[0]
+        relaxed: list[str] = []
+
+        if len(candidate_idx) == 0 and relax_on_empty:
+            # Relax non-location soft thresholds step by step, preserving strict_city & currency bounds
+            if prefs.strict_services:
+                p_rel = UserPreferences(
+                    cuisines=prefs.cuisines,
+                    price_range=prefs.price_range,
+                    max_cost=prefs.max_cost,
+                    budget_currency=prefs.budget_currency,
+                    city=prefs.city,
+                    country_code=prefs.country_code,
+                    online_delivery=prefs.online_delivery,
+                    table_booking=prefs.table_booking,
+                    min_rating=prefs.min_rating,
+                    strict_city=prefs.strict_city,
+                    strict_services=False,
+                    diverse_brands=prefs.diverse_brands,
+                    weights=dict(prefs.weights),
+                )
+                cand_try = np.where(
+                    self._apply_filters(p_rel) & (pool_mask if candidate_indices is not None else True)
+                )[0]
+                if len(cand_try) > 0:
+                    candidate_idx = cand_try
+                    relaxed.append("strict_services")
+
+            if len(candidate_idx) == 0 and prefs.min_rating > 0:
+                p_rel2 = UserPreferences(
+                    cuisines=prefs.cuisines,
+                    price_range=prefs.price_range,
+                    max_cost=prefs.max_cost,
+                    budget_currency=prefs.budget_currency,
+                    city=prefs.city,
+                    country_code=prefs.country_code,
+                    online_delivery=prefs.online_delivery,
+                    table_booking=prefs.table_booking,
+                    min_rating=0.0,
+                    strict_city=prefs.strict_city,
+                    strict_services=False,
+                    diverse_brands=prefs.diverse_brands,
+                    weights=dict(prefs.weights),
+                )
+                cand_try = np.where(
+                    self._apply_filters(p_rel2) & (pool_mask if candidate_indices is not None else True)
+                )[0]
+                if len(cand_try) > 0:
+                    candidate_idx = cand_try
+                    if prefs.strict_services:
+                        relaxed.append("strict_services")
+                    relaxed.append(f"min_rating>={prefs.min_rating}")
+
+        if len(candidate_idx) == 0:
+            causes = self.diagnose_empty_filters(prefs)
+            self.last_query_meta_ = {
+                "status": "empty",
+                "matched_candidates": 0,
+                "relaxed_constraints": relaxed,
+                "blocking_filters": causes,
+                "message": "No restaurants matched the strict constraints: " + "; ".join(causes),
+            }
+            logger.warning(self.last_query_meta_["message"])
+            return pd.DataFrame(columns=RECOMMENDATION_OUTPUT_COLUMNS)
+
+        ordered = candidate_idx[np.argsort(-scores[candidate_idx])]
+        top_idx = self._select_top_indices(ordered, top_k=top_k, diverse_brands=prefs.diverse_brands)
+        self.last_query_meta_ = {
+            "status": "relaxed" if relaxed else "ok",
+            "matched_candidates": int(len(candidate_idx)),
+            "returned_rows": len(top_idx),
+            "relaxed_constraints": relaxed,
+            "blocking_filters": [],
+            "message": f"Returned {len(top_idx)} of {len(candidate_idx)} matching restaurants."
+            + (f" Relaxed: {relaxed}" if relaxed else ""),
+        }
+        return self._format_recommendations(top_idx, scores)
+
+    def lookup_restaurants(
+        self,
+        restaurant_query: int | str,
+        city: str | None = None,
+    ) -> pd.DataFrame:
+        """Inspect matching restaurants for ID or city-based disambiguation."""
+        assert self.df is not None
+        if isinstance(restaurant_query, (int, np.integer)):
+            sub = self.df[self.df["Restaurant ID"] == int(restaurant_query)]
+        else:
+            q_str = str(restaurant_query).strip().lower()
+            exact = self.df[self.df["Restaurant Name"].str.lower() == q_str]
+            sub = exact if len(exact) > 0 else self.df[
+                self.df["Restaurant Name"].str.lower().str.contains(q_str, na=False, regex=False)
+            ]
+        if city:
+            sub = sub[sub["City_Clean"].str.lower() == city.strip().lower()]
+        return (
+            sub[["Restaurant ID", "Restaurant Name", "City_Clean", "Locality", "Cuisines_Clean", "Price range", "Aggregate rating", "Votes"]]
+            .rename(columns={"City_Clean": "City", "Cuisines_Clean": "Cuisines"})
+            .sort_values(["Votes", "Aggregate rating"], ascending=False)
+            .reset_index(drop=True)
+        )
+
     def recommend_similar(
         self,
         restaurant_query: int | str,
         top_k: int = 5,
         model: str = "sklearn",
         same_city: bool = False,
+        city: str | None = None,
+        strict_unique: bool = False,
     ) -> tuple[pd.Series, pd.DataFrame]:
-        """Item-to-item 'More Like This' recommendations for a seed restaurant."""
+        """Item-to-item 'More Like This' search supporting ID and city disambiguation."""
         assert self.df is not None and self.X_all is not None and self.Z_torch is not None and self.Z_keras is not None
-        if isinstance(restaurant_query, int):
-            matches = self.df.index[self.df["Restaurant ID"] == restaurant_query].tolist()
-        else:
-            matches = self.df.index[
-                self.df["Restaurant Name"].str.lower() == str(restaurant_query).strip().lower()
-            ].tolist()
-            if not matches:
-                matches = self.df.index[
-                    self.df["Restaurant Name"].str.lower().str.contains(
-                        str(restaurant_query).strip().lower(), na=False, regex=False
-                    )
-                ].tolist()
+        matches_df = self.lookup_restaurants(restaurant_query, city=city)
+        if len(matches_df) == 0:
+            raise ValueError(f"Seed restaurant '{restaurant_query}' (city={city}) not found.")
+        if len(matches_df) > 1:
+            preview = matches_df[["Restaurant ID", "Restaurant Name", "City", "Locality", "Votes"]].head(5).to_dict("records")
+            if strict_unique:
+                raise ValueError(
+                    f"Ambiguous restaurant query '{restaurant_query}' matched {len(matches_df)} outlets. "
+                    f"Pass Restaurant ID or `city=...`. Sample matches: {preview}"
+                )
+            logger.warning(
+                "Restaurant query '%s' matched %d outlets; selecting highest-voted outlet ID=%s (%s). "
+                "Pass Restaurant ID or city for exact disambiguation.",
+                restaurant_query,
+                len(matches_df),
+                matches_df.iloc[0]["Restaurant ID"],
+                matches_df.iloc[0]["City"],
+            )
 
-        if not matches:
-            raise ValueError(f"Seed restaurant '{restaurant_query}' not found.")
-
-        seed_pos = int(self.df.index.get_loc(matches[0]))
+        chosen_id = int(matches_df.iloc[0]["Restaurant ID"])
+        seed_pos = int(np.where(self.df["Restaurant ID"].to_numpy() == chosen_id)[0][0])
         seed_row = self.df.iloc[seed_pos]
 
         emb_map = {
@@ -961,22 +1616,22 @@ class RestaurantRecommenderSystem:
             "pytorch": self.Z_torch,
             "keras": self.Z_keras,
         }
-        mat = emb_map.get(model.lower())
+        mat = emb_map.get(model.lower().strip())
         if mat is None:
             raise ValueError("Item similarity supports: sklearn, pytorch, keras.")
 
         sims = cosine_similarity(mat[seed_pos : seed_pos + 1], mat)[0]
-        # Combine content similarity with slight quality preference
         blended = 0.88 * sims + 0.12 * self.df["Quality_Score"].to_numpy(dtype=np.float32)
 
         mask = np.ones(len(self.df), dtype=bool)
         mask[seed_pos] = False
-        mask &= (self.df["Normalized_Brand"] != seed_row["Normalized_Brand"]).to_numpy()
+        mask &= (self.df["Canonical_Brand"] != seed_row["Canonical_Brand"]).to_numpy()
         if same_city:
             mask &= (self.df["City_Clean"] == seed_row["City_Clean"]).to_numpy()
 
         cand = np.where(mask)[0]
-        top_idx = cand[np.argsort(-blended[cand])[:top_k]]
+        ordered = cand[np.argsort(-blended[cand])]
+        top_idx = self._select_top_indices(ordered, top_k=top_k, diverse_brands=True)
 
         res = self.df.iloc[top_idx][
             ["Restaurant ID", "Restaurant Name", "City_Clean", "Cuisines_Clean", "Price range", "Aggregate rating", "Votes"]
@@ -986,10 +1641,132 @@ class RestaurantRecommenderSystem:
         res.insert(0, "Rank", range(1, len(res) + 1))
         return seed_row, res.reset_index(drop=True)
 
+    def save(self, artifact_dir: str | Path) -> Path:
+        """Serialize fitted preprocessors, neural models, embeddings, and catalog to disk."""
+        import torch
+
+        assert self.df is not None and self.X_all is not None and self.Z_torch is not None and self.Z_keras is not None
+        out = Path(artifact_dir)
+        out.mkdir(parents=True, exist_ok=True)
+
+        # Save tabular & preprocessing objects
+        self.df.to_pickle(out / "catalog.pkl")
+        joblib.dump(
+            {
+                "random_state": self.random_state,
+                "min_city_freq": self.min_city_freq,
+                "audit": self.audit,
+                "stat_preprocessor": self.stat_preprocessor,
+                "feature_space": self.feature_space,
+                "kmeans_model": self.kmeans_model,
+                "cluster_silhouette": self.cluster_silhouette,
+            },
+            out / "sklearn_pipeline.joblib",
+        )
+        np.savez_compressed(
+            out / "arrays.npz",
+            train_idx=self.train_idx,
+            val_idx=self.val_idx,
+            X_all=self.X_all,
+            X_train=self.X_train,
+            X_val=self.X_val,
+            Z_torch=self.Z_torch,
+            Z_keras=self.Z_keras,
+            keras_pred_quality=self.keras_pred_quality,
+            keras_pred_price=self.keras_pred_price,
+            pca_2d=self.pca_2d,
+        )
+        torch.save(self.neural_artifacts["torch_model"].state_dict(), out / "pytorch_autoencoder.pt")
+        self.neural_artifacts["keras_model"].save(out / "keras_model.keras")
+        self.neural_artifacts["keras_embedder"].save(out / "keras_embedder.keras")
+
+        meta = {
+            "dataset_sha256": self.dataset_sha256,
+            "random_state": self.random_state,
+            "min_city_freq": self.min_city_freq,
+            "input_dim": int(self.neural_artifacts["input_dim"]),
+            "keras_backend": self.neural_artifacts["keras_backend"],
+            "torch_train_seconds": float(self.neural_artifacts["torch_train_seconds"]),
+            "keras_train_seconds": float(self.neural_artifacts["keras_train_seconds"]),
+            "keras_val_recon_mse": float(self.neural_artifacts["keras_val_recon_mse"]),
+            "keras_val_rmse": float(self.neural_artifacts["keras_val_rmse"]),
+            "keras_val_r2": float(self.neural_artifacts["keras_val_r2"]),
+            "keras_val_spearman": float(self.neural_artifacts["keras_val_spearman"]),
+            "keras_price_rmse": float(self.neural_artifacts["keras_price_rmse"]),
+            "keras_price_mae": float(self.neural_artifacts["keras_price_mae"]),
+            "torch_history": self.neural_artifacts["torch_history"],
+            "keras_history": self.neural_artifacts["keras_history"],
+        }
+        (out / "metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        return out
+
+    @classmethod
+    def load(cls, artifact_dir: str | Path) -> "RestaurantRecommenderSystem":
+        """Load serialized recommender artifacts without retraining."""
+        import keras
+        import torch
+
+        art = Path(artifact_dir)
+        meta = json.loads((art / "metadata.json").read_text(encoding="utf-8"))
+        bundle = joblib.load(art / "sklearn_pipeline.joblib")
+        arrays = np.load(art / "arrays.npz")
+
+        sys_obj = cls(
+            random_state=int(bundle["random_state"]),
+            min_city_freq=int(bundle["min_city_freq"]),
+        )
+        sys_obj.dataset_sha256 = meta["dataset_sha256"]
+        sys_obj.df = pd.read_pickle(art / "catalog.pkl")
+        sys_obj.audit = bundle["audit"]
+        sys_obj.stat_preprocessor = bundle["stat_preprocessor"]
+        sys_obj.feature_space = bundle["feature_space"]
+        sys_obj.kmeans_model = bundle["kmeans_model"]
+        sys_obj.cluster_silhouette = bundle["cluster_silhouette"]
+
+        sys_obj.train_idx = arrays["train_idx"]
+        sys_obj.val_idx = arrays["val_idx"]
+        sys_obj.X_all = arrays["X_all"]
+        sys_obj.X_train = arrays["X_train"]
+        sys_obj.X_val = arrays["X_val"]
+        sys_obj.Z_torch = arrays["Z_torch"]
+        sys_obj.Z_keras = arrays["Z_keras"]
+        sys_obj.keras_pred_quality = arrays["keras_pred_quality"]
+        sys_obj.keras_pred_price = arrays["keras_pred_price"]
+        sys_obj.pca_2d = arrays["pca_2d"]
+
+        sys_obj.nn_index = NearestNeighbors(metric="cosine", algorithm="brute")
+        sys_obj.nn_index.fit(sys_obj.X_all)
+
+        torch_model = _build_denoising_autoencoder(int(meta["input_dim"]), latent_dim=32)
+        torch_model.load_state_dict(torch.load(art / "pytorch_autoencoder.pt", map_location="cpu", weights_only=True))
+        torch_model.eval()
+
+        keras_model = keras.models.load_model(art / "keras_model.keras")
+        keras_embedder = keras.models.load_model(art / "keras_embedder.keras")
+
+        sys_obj.neural_artifacts = {
+            "input_dim": int(meta["input_dim"]),
+            "keras_backend": meta["keras_backend"],
+            "torch_model": torch_model,
+            "keras_model": keras_model,
+            "keras_embedder": keras_embedder,
+            "torch_history": meta["torch_history"],
+            "keras_history": meta["keras_history"],
+            "torch_train_seconds": meta["torch_train_seconds"],
+            "keras_train_seconds": meta["keras_train_seconds"],
+            "keras_val_recon_mse": meta["keras_val_recon_mse"],
+            "keras_val_rmse": meta["keras_val_rmse"],
+            "keras_val_r2": meta["keras_val_r2"],
+            "keras_val_spearman": meta["keras_val_spearman"],
+            "keras_price_rmse": meta["keras_price_rmse"],
+            "keras_price_mae": meta["keras_price_mae"],
+        }
+        return sys_obj
+
 
 @dataclass
 class SampleScenario:
-    """Named user test case for quantitative recommender evaluation."""
+    """Named user test case for quantitative preference-alignment inspection."""
 
     name: str
     description: str
@@ -997,17 +1774,18 @@ class SampleScenario:
 
 
 def default_user_scenarios() -> list[SampleScenario]:
-    """Seven diverse, realistic user preference test cases."""
+    """Seven diverse, realistic user preference test cases (using explicit strict constraints)."""
     return [
         SampleScenario(
             name="Budget Pizza & Italian (New Delhi)",
-            description="Mid-budget Italian/Pizza lover in New Delhi needing online delivery",
+            description="Mid-budget Italian/Pizza diner in New Delhi requiring online delivery",
             prefs=UserPreferences(
                 cuisines=["Italian", "Pizza"],
                 price_range=2,
                 city="New Delhi",
                 online_delivery=True,
                 strict_city=True,
+                strict_services=True,
             ),
         ),
         SampleScenario(
@@ -1079,10 +1857,18 @@ def evaluate_recommender_models(
     scenarios: list[SampleScenario] | None = None,
     k: int = 10,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Benchmark Popularity, Sklearn, PyTorch, and Keras across user scenarios."""
+    """Protocol A — Offline Preference Alignment & Consistency Audit across sample personas.
+
+    Important Scientific Disclosure:
+    Dataset .csv has no real user click, booking, or post-recommendation feedback logs.
+    Therefore `Cuisine_Hit_Rate@K` measures query self-consistency (preference alignment),
+    and `Proxy_NDCG@K` evaluates ranking against an internally defined rule-based proxy
+    score over catalog attributes—NOT empirical conversion or true user satisfaction.
+    See `evaluate_heldout_generalization` for held-out masked validation retrieval.
+    """
     assert system.df is not None and system.X_all is not None
     scenarios = scenarios or default_user_scenarios()
-    models = ["popularity", "sklearn", "pytorch", "keras"]
+    models = ["popularity", "simple_tfidf", "sklearn", "pytorch", "keras"]
 
     per_query_rows: list[dict[str, Any]] = []
     sl = system.feature_space.slices_
@@ -1091,9 +1877,9 @@ def evaluate_recommender_models(
     for model_name in models:
         recommended_ids: set[int] = set()
         for sc in scenarios:
-            t0 = time.perf_counter()
             recs = system.recommend(sc.prefs, top_k=k, model=model_name)
-            latency_ms = (time.perf_counter() - t0) * 1000.0
+            if len(recs) == 0:
+                continue
             recommended_ids.update(recs["Restaurant ID"].astype(int).tolist())
 
             req_cuisines = {c.lower() for c in _parse_cuisine_pref(sc.prefs.cuisines)}
@@ -1136,7 +1922,7 @@ def evaluate_recommender_models(
                 graded_rel = 1.5 * hit + 0.75 * price_rel + 0.45 * srv_score + 0.30 * qual_rel
                 rels.append(graded_rel)
 
-            # Ideal DCG from full eligible pool using the same domain relevance oracle
+            # Internal rule-based ideal DCG over eligible pool (clearly labeled Proxy_NDCG)
             eligible_mask = system._apply_filters(sc.prefs)
             pool_df = system.df.loc[eligible_mask]
             ideal_rels: list[float] = []
@@ -1152,23 +1938,18 @@ def evaluate_recommender_models(
                 isrv_s = float(np.mean(isrv)) if isrv else 1.0
                 ideal_rels.append(1.5 * ihit + 0.75 * ip + 0.45 * isrv_s + 0.30 * float(prow["Bayesian_Rating"]) / 5.0)
             ideal_sorted = sorted(ideal_rels, reverse=True)[:k]
-            ndcg = _dcg_at_k(rels) / max(_dcg_at_k(ideal_sorted), 1e-8)
+            proxy_ndcg = _dcg_at_k(rels) / max(_dcg_at_k(ideal_sorted), 1e-8)
 
-            # Intra-List Diversity (1 - avg pairwise cosine similarity on cuisine+price block)
             pos_list = [id_to_pos[int(rid)] for rid in recs["Restaurant ID"]]
             c_slice = slice(sl["cuisine_exact"].start, sl["price"].stop)
             sub_mat = system.X_all[pos_list, c_slice]
             sim_mat = cosine_similarity(sub_mat)
-            if len(pos_list) > 1:
-                tri_upper = sim_mat[np.triu_indices(len(pos_list), k=1)]
-                ild = float(1.0 - np.mean(tri_upper))
-            else:
-                ild = 0.0
+            ild = float(1.0 - np.mean(sim_mat[np.triu_indices(len(pos_list), k=1)])) if len(pos_list) > 1 else 0.0
 
             per_query_rows.append({
                 "Model": model_name,
                 "Scenario": sc.name,
-                f"Cuisine_Hit@{k}": float(np.mean(hits)),
+                f"Cuisine_Hit_Rate@{k}": float(np.mean(hits)),
                 f"Cuisine_Jaccard@{k}": float(np.mean(jaccards)),
                 f"Price_Exact@{k}": float(np.mean(p_exact)) if p_exact else np.nan,
                 f"Price_Within1@{k}": float(np.mean(p_tol1)) if p_tol1 else np.nan,
@@ -1176,9 +1957,8 @@ def evaluate_recommender_models(
                 f"City_Match@{k}": float(np.mean(city_matches)) if city_matches else np.nan,
                 f"Mean_Rating@{k}": float(recs["Aggregate rating"].mean()),
                 f"Mean_Bayes_Rating@{k}": float(recs["Bayesian_Rating"].mean()),
-                f"NDCG@{k}": float(ndcg),
+                f"Proxy_NDCG@{k}": float(proxy_ndcg),
                 f"Diversity_ILD@{k}": ild,
-                "Latency_ms": latency_ms,
                 "Unique_Catalog_Items": len(recommended_ids),
             })
 
@@ -1186,44 +1966,257 @@ def evaluate_recommender_models(
     summary_df = (
         detail_df.groupby("Model", as_index=False)
         .agg({
-            f"Cuisine_Hit@{k}": "mean",
+            f"Cuisine_Hit_Rate@{k}": "mean",
             f"Cuisine_Jaccard@{k}": "mean",
             f"Price_Exact@{k}": "mean",
             f"Price_Within1@{k}": "mean",
             f"Service_Match@{k}": "mean",
             f"Mean_Rating@{k}": "mean",
             f"Mean_Bayes_Rating@{k}": "mean",
-            f"NDCG@{k}": "mean",
+            f"Proxy_NDCG@{k}": "mean",
             f"Diversity_ILD@{k}": "mean",
-            "Latency_ms": "mean",
             "Unique_Catalog_Items": "max",
         })
-        .sort_values(f"NDCG@{k}", ascending=False)
+        .sort_values(f"Proxy_NDCG@{k}", ascending=False)
         .reset_index(drop=True)
     )
-    summary_df["Catalog_Coverage_%"] = (
-        100.0 * summary_df["Unique_Catalog_Items"] / len(system.df)
-    ).round(2)
+    summary_df["Catalog_Coverage_%"] = (100.0 * summary_df["Unique_Catalog_Items"] / len(system.df)).round(2)
     return summary_df, detail_df
+
+
+def evaluate_heldout_generalization(
+    system: RestaurantRecommenderSystem,
+    n_queries: int = 80,
+    k: int = 10,
+) -> pd.DataFrame:
+    """Protocol B — Non-Circular Held-Out Validation Pool Retrieval Evaluation.
+
+    Constructs queries strictly from unseen held-out validation restaurants (`self.val_idx`)
+    that carry >= 2 cuisine tags and real customer ratings (> 0):
+      1. Reveals ONLY ONE cuisine tag + Country_Code (withholding secondary cuisines,
+         service flags, exact price range, and rating) to test semantic/cross-tag retrieval.
+      2. Retrieves ONLY from the remaining unseen validation pool (`val_idx` minus anchor).
+      3. Evaluates recovery of the WITHHELD secondary cuisines (`Withheld_Cuisine_Recall@K`
+         and `Hidden_Cuisine_Match_Rate@K`), price-tier alignment against the anchor's hidden
+         tier (`Hidden_Price_Exact@K`), and customer rating lift (`Val_Mean_Rating@K`) vs.
+         baselines (`popularity`, `simple_tfidf`) and neural engines (`pytorch`, `keras`).
+    """
+    assert system.df is not None and system.val_idx is not None
+    df_val = system.df.iloc[system.val_idx]
+    eligible_anchors = df_val[
+        (df_val["Cuisine_Count"] >= 2)
+        & (df_val["Is_Rated"] == 1)
+        & (df_val["Aggregate rating"] >= 3.5)
+    ]
+    rng = np.random.default_rng(system.random_state)
+    anchor_positions = rng.choice(
+        eligible_anchors.index.to_numpy(),
+        size=min(n_queries, len(eligible_anchors)),
+        replace=False,
+    )
+
+    val_pos_set = list(system.val_idx)
+    id_to_global_pos = {int(rid): i for i, rid in enumerate(system.df["Restaurant ID"])}
+    models = ["popularity", "simple_tfidf", "sklearn", "pytorch", "keras"]
+    rows: list[dict[str, Any]] = []
+
+    for model_name in models:
+        recalls, any_hidden_hits, cue_hits, cooccur_hits, price_hits, ratings = [], [], [], [], [], []
+        for anchor_idx in anchor_positions:
+            anchor = system.df.loc[anchor_idx]
+            anchor_pos = id_to_global_pos[int(anchor["Restaurant ID"])]
+            cuisines = anchor["Cuisine_List"]
+            given_cuisine = str(cuisines[0])
+            given_lower = given_cuisine.strip().lower()
+            withheld_cuisines = {str(c).strip().lower() for c in cuisines[1:]}
+            if not withheld_cuisines:
+                continue
+
+            # Partial query hides secondary cuisines & exact price range
+            q_prefs = UserPreferences(
+                cuisines=[given_cuisine],
+                country_code=int(anchor["Country Code"]),
+                diverse_brands=True,
+            )
+            pool_minus_anchor = np.array([p for p in val_pos_set if p != anchor_pos], dtype=int)
+            recs = system.recommend(
+                q_prefs,
+                top_k=k,
+                model=model_name,
+                candidate_indices=pool_minus_anchor,
+            )
+            if len(recs) == 0:
+                continue
+
+            rec_cuisines_all: set[str] = set()
+            item_hidden_hit = 0.0
+            item_cue_hit = 0.0
+            item_cooccur_hit = 0.0
+            for c_str in recs["Cuisines"]:
+                c_set = {c.strip().lower() for c in str(c_str).split(",") if c.strip()}
+                rec_cuisines_all.update(c_set)
+                has_cue = given_lower in c_set
+                has_hidden = bool(c_set & withheld_cuisines)
+                if has_cue:
+                    item_cue_hit += 1.0
+                if has_hidden:
+                    item_hidden_hit += 1.0
+                if has_cue and has_hidden:
+                    item_cooccur_hit += 1.0
+
+            recalls.append(len(rec_cuisines_all & withheld_cuisines) / len(withheld_cuisines))
+            any_hidden_hits.append(item_hidden_hit / len(recs))
+            cue_hits.append(item_cue_hit / len(recs))
+            cooccur_hits.append(item_cooccur_hit / len(recs))
+            price_hits.append(float((recs["Price range"] == anchor["Price range"]).mean()))
+            ratings.append(float(recs["Aggregate rating"].mean()))
+
+        rows.append({
+            "Model": model_name,
+            "Heldout_Queries": len(recalls),
+            f"Cue_Match_Rate@{k}": float(np.mean(cue_hits)),
+            f"Withheld_Cuisine_Recall@{k}": float(np.mean(recalls)),
+            f"Hidden_Cuisine_Hit_Rate@{k}": float(np.mean(any_hidden_hits)),
+            f"Cooccurring_Twin_Rate@{k}": float(np.mean(cooccur_hits)),
+            f"Hidden_Price_Exact@{k}": float(np.mean(price_hits)),
+            f"Val_Mean_Rating@{k}": float(np.mean(ratings)),
+        })
+
+    return pd.DataFrame(rows).sort_values(f"Cooccurring_Twin_Rate@{k}", ascending=False).reset_index(drop=True)
+
+
+def benchmark_inference_latency(
+    system: RestaurantRecommenderSystem,
+    scenarios: list[SampleScenario] | None = None,
+    k: int = 10,
+    warmup_runs: int = 2,
+    repeats: int = 10,
+) -> pd.DataFrame:
+    """Measure reliable query inference latency (warm-up + repeated mean, median, p95)."""
+    scenarios = scenarios or default_user_scenarios()
+    models = ["popularity", "simple_tfidf", "sklearn", "pytorch", "keras"]
+    rows: list[dict[str, Any]] = []
+
+    for model_name in models:
+        # Warm-up passes (important for PyTorch/Keras execution caches)
+        for _ in range(warmup_runs):
+            for sc in scenarios:
+                system.recommend(sc.prefs, top_k=k, model=model_name)
+
+        timings_ms: list[float] = []
+        for _ in range(repeats):
+            for sc in scenarios:
+                t0 = time.perf_counter()
+                system.recommend(sc.prefs, top_k=k, model=model_name)
+                timings_ms.append((time.perf_counter() - t0) * 1000.0)
+
+        arr = np.asarray(timings_ms, dtype=float)
+        rows.append({
+            "Model": model_name,
+            "Samples": int(len(arr)),
+            "Mean_Latency_ms": float(np.mean(arr)),
+            "Median_Latency_ms": float(np.median(arr)),
+            "P95_Latency_ms": float(np.percentile(arr, 95)),
+            "Min_Latency_ms": float(np.min(arr)),
+        })
+    return pd.DataFrame(rows).sort_values("Median_Latency_ms").reset_index(drop=True)
+
+
+def prior_strength_sensitivity(
+    system: RestaurantRecommenderSystem,
+    prior_ms: list[float] | None = None,
+    top_n: int = 100,
+) -> pd.DataFrame:
+    """Assess ranking stability of Bayesian_Rating across alternative prior strengths m."""
+    assert system.df_clean is not None and system.train_idx is not None
+    prior_ms = prior_ms or [10.0, 30.0, 60.0, 120.0, 250.0]
+
+    df_train_det = system.df_clean.iloc[system.train_idx]
+    base_prep = StatisticalPreprocessor(prior_m_override=None).fit(df_train_det)
+    base_df = base_prep.transform(system.df_clean)
+    base_scores = base_df["Bayesian_Rating"].to_numpy()
+    base_top = set(np.argsort(-base_scores)[:top_n].tolist())
+
+    rows: list[dict[str, Any]] = []
+    for m_val in prior_ms:
+        prep = StatisticalPreprocessor(prior_m_override=m_val).fit(df_train_det)
+        alt_df = prep.transform(system.df_clean)
+        alt_scores = alt_df["Bayesian_Rating"].to_numpy()
+        alt_top = set(np.argsort(-alt_scores)[:top_n].tolist())
+        rho = float(spearmanr(base_scores, alt_scores).statistic)
+        rows.append({
+            "Prior_m": float(m_val),
+            "Baseline_Median_m": float(base_prep.vote_prior_m_),
+            "Spearman_Rank_Corr": rho,
+            f"Top_{top_n}_Overlap_%": 100.0 * len(base_top & alt_top) / float(top_n),
+            "Rated_Mean_C": float(prep.rated_mean_),
+        })
+    return pd.DataFrame(rows)
+
+
+def _parse_cli_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Task 2 Restaurant Recommender CLI")
+    parser.add_argument("--csv", type=str, default=None, help="Path to Dataset .csv")
+    parser.add_argument("--epochs", type=int, default=20, help="Neural training epochs")
+    parser.add_argument("--save-dir", type=str, default=None, help="Directory to save model artifacts")
+    parser.add_argument("--load-dir", type=str, default=None, help="Load pre-trained artifacts instead of fitting")
+    parser.add_argument("--benchmark", action="store_true", help="Run full evaluation, held-out, latency & sensitivity suites")
+    parser.add_argument("--model", type=str, default="sklearn", choices=["popularity", "simple_tfidf", "sklearn", "pytorch", "keras"])
+    parser.add_argument("--cuisines", type=str, default="Italian, Pizza", help="Comma-separated preferred cuisines")
+    parser.add_argument("--price-range", type=int, default=2, help="Preferred price tier (1-4)")
+    parser.add_argument("--max-cost", type=float, default=None, help="Optional monetary ceiling for cost for two")
+    parser.add_argument("--budget-currency", type=str, default=None, help="Currency for max-cost (e.g. INR, GBP, USD)")
+    parser.add_argument("--city", type=str, default="New Delhi", help="Preferred city")
+    parser.add_argument("--strict-city", action="store_true", help="Require exact city match")
+    parser.add_argument("--online-delivery", action="store_true", help="Prefer online delivery")
+    parser.add_argument("--strict-services", action="store_true", help="Strictly enforce service flags")
+    parser.add_argument("--top-k", type=int, default=5, help="Number of results to display")
+    return parser.parse_args()
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
-    rec_sys = RestaurantRecommenderSystem(random_state=42).fit(epochs=15)
-    print("\n=== Dataset Preprocessing Audit ===")
+    args = _parse_cli_args()
+
+    if args.load_dir:
+        rec_sys = RestaurantRecommenderSystem.load(args.load_dir)
+    else:
+        rec_sys = RestaurantRecommenderSystem(random_state=42).fit(csv_path=args.csv, epochs=args.epochs)
+        if args.save_dir:
+            saved_path = rec_sys.save(args.save_dir)
+            print(f"Saved model artifacts to: {saved_path}")
+
+    print("\n=== Dataset Preprocessing & Split Audit ===")
     for k_audit, v_audit in rec_sys.audit.items():
         print(f"  {k_audit}: {v_audit}")
 
-    summary, _ = evaluate_recommender_models(rec_sys, k=10)
-    print("\n=== Benchmark Summary (Top-10 across 7 User Personas) ===")
-    print(summary.round(4).to_string(index=False))
+    if args.benchmark or not args.load_dir:
+        summary, _ = evaluate_recommender_models(rec_sys, k=10)
+        print("\n=== Protocol A: Persona Preference Alignment (Note: Proxy_NDCG@10 uses internal rule oracle) ===")
+        print(summary.round(4).to_string(index=False))
 
-    demo_prefs = UserPreferences(
-        cuisines=["Italian", "Pizza"],
-        price_range=2,
-        city="New Delhi",
-        online_delivery=True,
-        strict_city=True,
+        heldout = evaluate_heldout_generalization(rec_sys, n_queries=60, k=10)
+        print("\n=== Protocol B: Held-Out Validation Pool Masked-Cuisine Retrieval (Top-10) ===")
+        print(heldout.round(4).to_string(index=False))
+
+        lat = benchmark_inference_latency(rec_sys, k=10, warmup_runs=2, repeats=8)
+        print("\n=== Warmed Inference Latency Benchmark (ms) ===")
+        print(lat.round(3).to_string(index=False))
+
+        sens = prior_strength_sensitivity(rec_sys)
+        print("\n=== Bayesian Rating Prior Strength Sensitivity ===")
+        print(sens.round(4).to_string(index=False))
+
+    query_prefs = UserPreferences(
+        cuisines=args.cuisines,
+        price_range=args.price_range,
+        max_cost=args.max_cost,
+        budget_currency=args.budget_currency,
+        city=args.city,
+        online_delivery=True if args.online_delivery else None,
+        strict_city=args.strict_city or (args.city == "New Delhi"),
+        strict_services=args.strict_services,
     )
-    print("\n=== Sample Top-5 Recommendations: Budget Pizza & Italian in New Delhi ===")
-    print(rec_sys.recommend(demo_prefs, top_k=5, model="sklearn").to_string(index=False))
+    print(f"\n=== Top-{args.top_k} Recommendations ({args.model}) ===")
+    recs_df = rec_sys.recommend(query_prefs, top_k=args.top_k, model=args.model)
+    print(recs_df.to_string(index=False))

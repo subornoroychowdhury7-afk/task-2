@@ -501,6 +501,7 @@ def test_strict_budget_excludes_unknown_prices_by_default_and_labels_estimates(
     zero_row = fitted_system.df[fitted_system.df["Cost_Was_Zero"] == 1].iloc[0]
     target_city = str(zero_row["City_Clean"])
     target_cur = str(zero_row["Currency_Clean"])
+    target_country = int(zero_row["Country Code"])
     imputed_cost = float(zero_row["Cost_Imputed"])
 
     # Strict budget default (allow_estimated_cost=False) MUST exclude Cost_Was_Zero == 1 rows
@@ -508,6 +509,7 @@ def test_strict_budget_excludes_unknown_prices_by_default_and_labels_estimates(
         city=target_city,
         max_cost=imputed_cost + 50.0,
         budget_currency=target_cur,
+        country_code=target_country,
         strict_city=True,
         allow_estimated_cost=False,
         diverse_brands=False,
@@ -522,6 +524,7 @@ def test_strict_budget_excludes_unknown_prices_by_default_and_labels_estimates(
         city=target_city,
         max_cost=imputed_cost + 50.0,
         budget_currency=target_cur,
+        country_code=target_country,
         strict_city=True,
         allow_estimated_cost=True,
         diverse_brands=False,
@@ -552,7 +555,7 @@ def test_strict_empty_filter_never_silently_falls_back(
 def test_currency_aware_budget_validation_and_filtering(
     fitted_system: RestaurantRecommenderSystem,
 ) -> None:
-    with pytest.raises(ValueError, match="requires budget_currency"):
+    with pytest.raises(ValueError, match="requires country_code"):
         UserPreferences(cuisines=["Italian"], max_cost=1000)
 
     with pytest.raises(ValueError, match="requires country_code"):

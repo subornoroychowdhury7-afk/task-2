@@ -111,6 +111,108 @@ CURRENCY_FIXES: dict[str, str] = {
     "Pounds(\ufffd\ufffd)": "Pounds(£)",
 }
 
+# Explicit, reviewed repairs for damaged restaurant-name strings in Dataset .csv.
+# The original source value is retained in Restaurant_Name_Raw for auditability.
+RESTAURANT_NAME_FIXES: dict[str, str] = {
+    "Caf\ufffd\ufffd Daniel Briand": "Café Daniel Briand",
+    "Pizza \ufffd\ufffd Bessa": "Pizza à Bessa",
+    "Sandubas Caf\ufffd\ufffd": "Sandubas Café",
+    "Tayp\ufffd\ufffd": "Taypá",
+    "Manzu\ufffd\ufffd": "Manzuá",
+    "Braseiro da G\ufffd\ufffdvea": "Braseiro da Gávea",
+    "Zaz\ufffd\ufffd Bistr\ufffd\ufffd Tropical": "Zazá Bistrô Tropical",
+    "Fil\ufffd\ufffd de Ouro": "Filé de Ouro",
+    "Apraz\ufffd_vel": "Aprazível",
+    "Terra\ufffd_o It\ufffd\ufffdlia": "Terraço Itália",
+    "Divino Fog\ufffd\ufffdo": "Divino Fogão",
+    "Esquina Mocot\ufffd_": "Esquina Mocotó",
+    "Cev\ufffd_che Tapas Bar & Restaurant": "Ceviche Tapas Bar & Restaurant",
+    "Caf\ufffd\ufffd Tu Tu Tango": "Café Tu Tu Tango",
+    "Hollerbach's Willow Tree Caf\ufffd\ufffd": "Hollerbach's Willow Tree Café",
+    "MoMo Caf\ufffd\ufffd - Courtyard By Marriott": "MoMo Café - Courtyard By Marriott",
+    "Caf\ufffd\ufffd Bogchi": "Café Bogchi",
+    "Caf\ufffd\ufffd Kitchen": "Café Kitchen",
+    "Gallery Caf\ufffd\ufffd - Hyatt Place": "Gallery Café - Hyatt Place",
+    "Longitude 77\ufffd\ufffd03' Bar - Le Meridien Gurgaon": "Longitude 77°03' Bar - Le Meridien Gurgaon",
+    "Queens Caf\ufffd\ufffd": "Queens Café",
+    "Caf\ufffd\ufffd Gramophone": "Café Gramophone",
+    "M Cr\ufffd\ufffdme": "M Crème",
+    "Chawla's\ufffd_": "Chawla's",
+    "Caf\ufffd\ufffd Burger BC": "Café Burger BC",
+    "The Basement Caf\ufffd\ufffd": "The Basement Café",
+    "Caf\ufffd\ufffd Riverrun": "Café Riverrun",
+    "Con\ufffd_u": "Conçu",
+    "Sahib\ufffd\ufffds Barbeque by Ohri\ufffd\ufffds": "Sahib's Barbeque by Ohri's",
+    "Hobnob Gourmet Caf\ufffd\ufffdbar": "Hobnob Gourmet Cafébar",
+    "Chemistry Caf\ufffd\ufffd": "Chemistry Café",
+    "NESCAF\ufffd Illusions": "NESCAFÉ Illusions",
+    "It\ufffd\ufffds Sinful": "It's Sinful",
+    "Caf\ufffd\ufffd MRP": "Café MRP",
+    "D\ufffd_ner Grill": "Döner Grill",
+    "Caf\ufffd\ufffd Healthilicious": "Café Healthilicious",
+    "LaBont\ufffd\ufffd": "LaBonté",
+    "The Walled City - Caf\ufffd\ufffd & Lounge": "The Walled City - Café & Lounge",
+    "Bon App\ufffd\ufffdtit": "Bon Appétit",
+    "Cottage Caf\ufffd\ufffd by Smoothie factory": "Cottage Café by Smoothie factory",
+    "Dialogue Lounge & Caf\ufffd\ufffd": "Dialogue Lounge & Café",
+    "Ping's Caf\ufffd\ufffd Orient": "Ping's Café Orient",
+    "Delhite P\ufffd\ufffdtisserie": "Delhite Pâtisserie",
+    "Arabian & Turkish Caf\ufffd\ufffd": "Arabian & Turkish Café",
+    "Die B\ufffd_ckerei": "Die Bäckerei",
+    "High Street Caf\ufffd\ufffd": "High Street Café",
+    "The Junkyard Caf\ufffd\ufffd": "The Junkyard Café",
+    "AMPM Caf\ufffd\ufffd & Bar": "AMPM Café & Bar",
+    "Caf\ufffd\ufffd Foreground": "Café Foreground",
+    "Rosart\ufffd\ufffd Chocolate": "Rosarté Chocolate",
+    "Caf\ufffd\ufffd Befikre": "Café Befikre",
+    "Caf\ufffd\ufffd 101": "Café 101",
+    "Tin Town Caf\ufffd\ufffd": "Tin Town Café",
+    "Superstar Caf\ufffd\ufffd": "Superstar Café",
+    "H\ufffd_agen-Dazs": "Häagen-Dazs",
+    "The Fashion Street Caf\ufffd\ufffd": "The Fashion Street Café",
+    "Hearken Caf\ufffd\ufffd": "Hearken Café",
+    "Remember Me Caf\ufffd\ufffd": "Remember Me Café",
+    "4 Barrels Caf\ufffd\ufffd & Lounge": "4 Barrels Café & Lounge",
+    "Caf\ufffd\ufffd Knosh - The Leela Ambience Convention Hotel": "Café Knosh - The Leela Ambience Convention Hotel",
+    "The Village Caf\ufffd\ufffd": "The Village Café",
+    "Phonebooth Caf\ufffd\ufffd": "Phonebooth Café",
+    "Caf\ufffd\ufffd Doo Ghoont": "Café Doo Ghoont",
+    "TBH \ufffd\ufffd\ufffd To Be Healthy": "TBH - To Be Healthy",
+    "Caff\ufffd\ufffd La Poya": "Caffè La Poya",
+    "More Than Caf\ufffd\ufffd": "More Than Café",
+    "Elixir Health Caf\ufffd\ufffd": "Elixir Health Café",
+    "#Urban Caf\ufffd\ufffd": "#Urban Café",
+    "The Chickmunks Caf\ufffd\ufffd": "The Chickmunks Café",
+    "Chef's Basket Pop Up Caf\ufffd\ufffd": "Chef's Basket Pop Up Café",
+    "Saut\ufffd\ufffded Stories": "Sautéed Stories",
+    "Freshco - The Health Caf\ufffd\ufffd": "Freshco - The Health Café",
+    "Eden Noodles Cafe \ufffd__·\ufffd_\ufffd\ufffd_\ufffd\ufffd_\ufffd\ufffd": "Eden Noodles Cafe",
+    "Grand Caf\ufffd\ufffd & Beach": "Grand Café & Beach",
+    "Masaba\ufffd\ufffd۱ Kebap\ufffd_۱s۱": "Masabaşı Kebapçısı",
+    "Me\ufffd\ufffdhur Tavac۱ Recep Usta": "Meşhur Tavacı Recep Usta",
+    "\ufffdukura\ufffd\ufffda Sofras۱": "Çukurağa Sofrası",
+    "Me\ufffd\ufffdhur \ufffd_z\ufffd_elik Aspava": "Meşhur Özçelik Aspava",
+    "Masaba\ufffd\ufffd۱": "Masabaşı",
+    "D\ufffd_vero\ufffd\ufffdlu": "Döveroğlu",
+    "Pizza \ufffd\ufffdl Forno": "Pizza İl Forno",
+    "Emirgan S\ufffd_ti\ufffd\ufffd": "Emirgan Sütiş",
+    "Leman K\ufffd_lt\ufffd_r": "Leman Kültür",
+    "Dem Karak\ufffd_y": "Dem Karaköy",
+    "Karak\ufffd_y G\ufffd_ll\ufffd_o\ufffd\ufffdlu": "Karaköy Güllüoğlu",
+    "Ceviz A\ufffd\ufffdac۱": "Ceviz Ağacı",
+    "A���k Kahve": "Aşık Kahve",
+}
+
+# These five distinct strings are too damaged to reconstruct without guessing.
+# Their six affected rows receive a neutral, ID-based display label.
+RESTAURANT_NAME_UNRESOLVED: frozenset[str] = frozenset({
+    "bu\ufffd\ufffdno",
+    "West\ufffd\ufffdross",
+    "Chhalava - \ufffd__Lava",
+    "They\ufffd_\ufffd\ufffd\ufffd\ufffd",
+    "KBC\ufffd_",
+})
+
 # Friendly aliases mapping to exact cleaned dataset Currency_Clean labels
 CURRENCY_ALIASES: dict[str, str] = {
     "indian rupees(rs.)": "Indian Rupees(Rs.)",
@@ -284,6 +386,48 @@ def _clean_cuisine_string(value: Any) -> str:
     return ", ".join(cleaned) if cleaned else "Unspecified"
 
 
+def repair_restaurant_names(
+    df: pd.DataFrame,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Repair known lossy-encoding names while preserving source values.
+
+    Unknown damaged names are displayed as Restaurant listing #<id> rather
+    than inventing a spelling. The original value remains in
+    Restaurant_Name_Raw for auditability.
+    """
+    out = df.copy()
+    if "Restaurant_Name_Raw" not in out.columns:
+        out["Restaurant_Name_Raw"] = out["Restaurant Name"].astype(str)
+
+    raw = out["Restaurant_Name_Raw"].astype(str)
+    normalized = raw.str.strip()
+    damaged = normalized.str.contains("\ufffd", regex=False)
+    repaired = normalized.map(RESTAURANT_NAME_FIXES)
+    resolved = damaged & repaired.notna()
+    unresolved = damaged & repaired.isna()
+
+    out["Restaurant Name"] = normalized
+    out.loc[resolved, "Restaurant Name"] = repaired.loc[resolved]
+    if unresolved.any():
+        ids = out.loc[unresolved, "Restaurant ID"].astype(str)
+        out.loc[unresolved, "Restaurant Name"] = "Restaurant listing #" + ids
+
+    status = pd.Series("clean", index=out.index, dtype="object")
+    status.loc[resolved] = "repaired"
+    status.loc[unresolved] = "unresolved_fallback"
+    out["Restaurant_Name_Encoding_Status"] = status
+
+    audit = {
+        "restaurant_name_encoding_affected_rows": int(damaged.sum()),
+        "restaurant_name_encoding_affected_unique_values": int(normalized.loc[damaged].nunique()),
+        "restaurant_name_encoding_repaired_rows": int(resolved.sum()),
+        "restaurant_name_encoding_unresolved_rows": int(unresolved.sum()),
+        "restaurant_name_encoding_unresolved_unique_values": int(normalized.loc[unresolved].nunique()),
+        "restaurant_name_encoding_mapping_version": "1.0",
+    }
+    return out, audit
+
+
 def _split_cuisines(text: str) -> list[str]:
     """Tokenizer for exact cuisine phrases (preserves multi-word tags)."""
     return [token.strip().lower() for token in str(text).split(",") if token.strip()]
@@ -303,6 +447,8 @@ def clean_restaurants_deterministic(
     n_rows = len(df)
     exact_dups = int(df.duplicated().sum())
     id_dups = int(df["Restaurant ID"].duplicated().sum())
+
+    df, name_encoding_audit = repair_restaurant_names(df)
 
     for col in ["Restaurant Name", "City", "Address", "Locality", "Locality Verbose", "Currency"]:
         df[col] = df[col].astype(str).str.strip()
@@ -332,7 +478,11 @@ def clean_restaurants_deterministic(
     # Binary service options & heuristic canonical brand key
     df["Table_Booking_Bin"] = (df["Has Table booking"].str.strip().str.lower() == "yes").astype(float)
     df["Online_Delivery_Bin"] = (df["Has Online delivery"].str.strip().str.lower() == "yes").astype(float)
-    df["Canonical_Brand"] = df["Restaurant Name"].apply(extract_canonical_brand)
+    brand_source = df["Restaurant Name"].where(
+        df["Restaurant_Name_Encoding_Status"] != "unresolved_fallback",
+        df["Restaurant_Name_Raw"],
+    )
+    df["Canonical_Brand"] = brand_source.apply(extract_canonical_brand)
     df["Normalized_Brand"] = df["Canonical_Brand"]
 
     # Price range has fixed known ordinal scale 1..4 -> deterministic [0, 1] normalization
@@ -343,6 +493,7 @@ def clean_restaurants_deterministic(
     audit: dict[str, Any] = {
         "n_rows": n_rows,
         "n_raw_cols": int(df_raw.shape[1]),
+        **name_encoding_audit,
         "exact_duplicates": exact_dups,
         "duplicate_ids": id_dups,
         "repeated_name_rows": int(df["Restaurant Name"].duplicated().sum()),
@@ -2165,7 +2316,14 @@ class RestaurantRecommenderSystem:
         )
         sys_obj.dataset_sha256 = meta["dataset_sha256"]
         sys_obj.df = pd.read_pickle(art / "catalog.pkl")
-        sys_obj.audit = bundle["audit"]
+        sys_obj.df, name_encoding_audit = repair_restaurant_names(sys_obj.df)
+        brand_source = sys_obj.df["Restaurant Name"].where(
+            sys_obj.df["Restaurant_Name_Encoding_Status"] != "unresolved_fallback",
+            sys_obj.df["Restaurant_Name_Raw"],
+        )
+        sys_obj.df["Canonical_Brand"] = brand_source.apply(extract_canonical_brand)
+        sys_obj.df["Normalized_Brand"] = sys_obj.df["Canonical_Brand"]
+        sys_obj.audit = {**bundle["audit"], **name_encoding_audit}
         sys_obj.stat_preprocessor = bundle["stat_preprocessor"]
         sys_obj.feature_space = bundle["feature_space"]
         sys_obj.kmeans_model = bundle["kmeans_model"]

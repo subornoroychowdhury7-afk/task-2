@@ -10,6 +10,9 @@ An audited, leakage-free **content-based restaurant recommendation ML prototype*
 > - Keras quality regression is reported separately from ranking. Price-head RMSE/MAE is measured on held-out rows after zeroing the full price feature block; it describes masked-input price inference from non-price catalog attributes, not a user-preference or ranking metric.
 > - `weights` in `UserPreferences` configures only the **Scikit-Learn** weighted multi-criteria engine; neural and baseline engines run distinct fixed ranking strategies (disclosed in `last_query_meta_`).
 
+
+**Artifact-versus-notebook provenance:** The empirical values above are emitted by the committed, end-to-end notebook execution. `artifacts/metadata.json` separately records the training and validation diagnostics for the currently shipped, prebuilt deployment bundle. Those values can differ because the bundle is a separately built artifact; do not treat the two records as one run or combine their metrics. Rebuild the bundle and regenerate its metadata whenever a new artifact is intended to replace the deployed one.
+
 ---
 
 ## Repository Files
@@ -121,4 +124,4 @@ Local environment: Python 3.12.9, Windows 11, NumPy 2.5.5, scikit-learn 1.9.1, P
 - **Seed stability:** Across seeds 42, 7, 123, Protocol A Proxy NDCG standard deviations were 0.0016 for Scikit-Learn, 0.0358 for PyTorch, and 0.0151 for Keras.
 - **Auxiliary predictions:** Keras quality-head validation RMSE was 0.0830 (R² 0.5499, Spearman 0.6353). Price-head validation RMSE/MAE were 0.1795/0.1353 after the price feature block was zeroed at inference. These held-out catalog targets are separate from recommendation ranking and user preference accuracy.
 - **Warmed latency (median / P95, ms):** popularity 5.906 / 7.180, PyTorch 9.751 / 15.357, Simple TF-IDF 11.478 / 13.153, Scikit-Learn 16.280 / 18.618, and Keras 16.702 / 25.030, measured in the final fresh local Python 3.12 Windows CPU run. Timing is machine- and load-dependent.
-- **Test run:** 23 tests passed; combined coverage was 88.19% (above the 80% gate). The suite emitted 18,614 upstream Keras/PyTorch and NumPy deprecation warnings about `__array__` not accepting a `copy` keyword; they did not fail tests.
+- **Automated verification:** The latest verified CI run on commit `364e113e1b1ba037b5eecf048f9f10a40a03498e` passed Ruff, dataset SHA-256 verification, the pytest coverage gate, and full notebook execution. The updated suite reported **40 passed** with **88.94% combined coverage**, exceeding the 80% gate. See the [successful GitHub Actions run](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47317845339).

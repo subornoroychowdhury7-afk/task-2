@@ -11,11 +11,11 @@ This document helps an evaluator distinguish verified engineering evidence from 
 - The project contains a 9,551-row restaurant catalog and a single-source recommender implementation in `restaurant_recommender.py`.
 - Five distinct ranking strategies are exposed: popularity, cuisine TF-IDF, weighted Scikit-Learn, PyTorch latent retrieval, and Keras multi-task latent retrieval.
 - Preprocessing, model evaluation, API behavior, feedback persistence, and Streamlit request paths have automated tests.
-- The latest verified CI run on commit `364e113e1b1ba037b5eecf048f9f10a40a03498e` passed Ruff, dataset SHA-256 verification, pytest with the 80% coverage gate, and full notebook execution.
+- The last verified main-branch CI run before the current evaluation-methodology PR passed Ruff, dataset SHA-256 verification, pytest with the 80% coverage gate, and full notebook execution. The current PR must pass its own CI before this correction is treated as verified.
 - That test run reported 40 passing cases and 88.94% combined coverage.
 - The notebook reports held-out catalog retrieval experiments with balanced cuisine-cue selection and Canonical_Brand-clustered confidence intervals, a brand-disjoint split, multi-seed stability, and warmed inference latency.
 
-See the [successful CI run](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47317845339) for the automated verification record.
+See the [last successful main-branch CI run before this correction](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47335779014). Check the current PR's Actions run for validation of the new changes.
 
 ## How to interpret the evaluation
 

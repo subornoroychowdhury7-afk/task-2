@@ -42,6 +42,7 @@ from restaurant_recommender import (
     evaluate_partial_query_patterns,
     evaluate_recommender_models,
     evaluate_seed_stability,
+    _select_balanced_cuisine_cues,
     extract_canonical_brand,
     prior_strength_sensitivity,
     resolve_dataset_path,
@@ -626,6 +627,29 @@ def test_neural_partial_query_patterns_against_sklearn(
     sklearn_rows = result[result["Model"] == "sklearn"]
     assert (sklearn_rows["TopK_Jaccard_vs_ScikitLearn@5"] == 1.0).all()
     assert (result["Returned_Count"] > 0).all()
+
+
+def test_balanced_cuisine_cue_selection_is_reproducible_and_tag_order_independent() -> None:
+    cuisines = [
+        ["Italian", "Pizza", "Mediterranean"],
+        ["North Indian", "Mughlai", "Chinese"],
+        ["Italian", "Pizza", "Mediterranean"],
+        ["North Indian", "Mughlai", "Chinese"],
+        ["Italian", "Pizza", "Mediterranean"],
+        ["North Indian", "Mughlai", "Chinese"],
+    ]
+    anchor_ids = [106, 102, 105, 101, 104, 103]
+    expected = _select_balanced_cuisine_cues(cuisines, anchor_ids, random_state=42)
+    repeated = _select_balanced_cuisine_cues(cuisines, anchor_ids, random_state=42)
+    permuted = _select_balanced_cuisine_cues(
+        [list(reversed(tags)) for tags in cuisines], anchor_ids, random_state=42
+    )
+
+    assert expected == repeated == permuted
+    assert all(cue in {tag.casefold() for tag in tags} for cue, tags in zip(expected, cuisines, strict=True))
+    counts = pd.Series(expected).value_counts()
+    assert counts.max() - counts.min() <= 1
+    assert _select_balanced_cuisine_cues(cuisines, anchor_ids, random_state=7) != expected
 
 
 def test_country_consistent_protocol_b_and_empty_anchor_rejection(

@@ -223,6 +223,9 @@ CURRENCY_ALIASES: dict[str, str] = {
     "rupees": "Indian Rupees(Rs.)",
     "dollar($)": "Dollar($)",
     "usd": "Dollar($)",
+    "cad": "Dollar($)",
+    "aud": "Dollar($)",
+    "sgd": "Dollar($)",
     "dollar": "Dollar($)",
     "$": "Dollar($)",
     "pounds(£)": "Pounds(£)",
@@ -842,6 +845,14 @@ def validate_preferences(prefs: UserPreferences) -> None:
                 "a currency label alone cannot identify a unique monetary unit."
             )
     if prefs.budget_currency is not None:
+        raw_currency = str(prefs.budget_currency).strip().lower()
+        iso_country_codes = {"aud": 14, "cad": 37, "sgd": 184, "usd": 216}
+        expected_country = iso_country_codes.get(raw_currency)
+        if expected_country is not None and prefs.country_code != expected_country:
+            raise ValueError(
+                f"ISO currency code {raw_currency.upper()} requires country_code "
+                f"{expected_country}; the dataset's Dollar($) label is ambiguous."
+            )
         prefs.budget_currency = resolve_currency_name(prefs.budget_currency)
         if prefs.country_code is None:
             raise ValueError("budget_currency requires country_code; currency labels are not globally unique.")

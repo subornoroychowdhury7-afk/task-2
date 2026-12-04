@@ -641,15 +641,26 @@ def test_balanced_cuisine_cue_selection_is_reproducible_and_tag_order_independen
     anchor_ids = [106, 102, 105, 101, 104, 103]
     expected = _select_balanced_cuisine_cues(cuisines, anchor_ids, random_state=42)
     repeated = _select_balanced_cuisine_cues(cuisines, anchor_ids, random_state=42)
-    permuted = _select_balanced_cuisine_cues(
+    permuted_tags = _select_balanced_cuisine_cues(
         [list(reversed(tags)) for tags in cuisines], anchor_ids, random_state=42
     )
+    order = [3, 5, 1, 4, 0, 2]
+    permuted_anchors = _select_balanced_cuisine_cues(
+        [cuisines[index] for index in order],
+        [anchor_ids[index] for index in order],
+        random_state=42,
+    )
+    restored = [permuted_anchors[order.index(index)] for index in range(len(order))]
 
-    assert expected == repeated == permuted
+    assert expected == repeated == permuted_tags == restored
     assert all(cue in {tag.casefold() for tag in tags} for cue, tags in zip(expected, cuisines, strict=True))
     counts = pd.Series(expected).value_counts()
     assert counts.max() - counts.min() <= 1
     assert _select_balanced_cuisine_cues(cuisines, anchor_ids, random_state=7) != expected
+    with pytest.raises(ValueError, match="unique"):
+        _select_balanced_cuisine_cues(cuisines[:2], [1, 1], random_state=42)
+    with pytest.raises(ValueError, match="at least two distinct"):
+        _select_balanced_cuisine_cues([["Italian", " italian "]], [1], random_state=42)
 
 
 def test_country_consistent_protocol_b_and_empty_anchor_rejection(
@@ -694,6 +705,12 @@ def test_country_consistent_protocol_b_and_empty_anchor_rejection(
     assert "Cooccurring_Twin_Delta_CI95_vs_ScikitLearn@5" in heldout.columns
     assert heldout["CI_Method"].nunique() == 1
     assert "Canonical_Brand" in heldout.iloc[0]["CI_Method"]
+    assert heldout["Cue_Distribution"].nunique() == 1
+    assert heldout["Cue_Selection_Method"].nunique() == 1
+    assert heldout["Cue_Min_Count"].iloc[0] <= heldout["Cue_Max_Count"].iloc[0]
+    assert heldout["Cue_Selection_Method"].iloc[0].startswith("least-used eligible cuisine")
+    assert json.loads(heldout["Cue_Distribution"].iloc[0])
+    assert sum(json.loads(heldout["Cue_Distribution"].iloc[0]).values()) == heldout["Heldout_Queries"].iloc[0]
     assert heldout["Anchor_Eligibility"].str.contains("Aggregate rating >= 3.5").all()
     assert (heldout["Sampled_Brands"] >= 2).all()
     assert set(pools_by_model) == {"popularity", "simple_tfidf", "sklearn", "pytorch", "keras"}

@@ -575,9 +575,17 @@ def test_currency_aware_budget_validation_and_filtering(
     assert (recs_inr["Average Cost for two"] <= 900).all()
     assert (recs_inr["Cost_Was_Zero"] == 0).all()
 
-    # Identical Dollar($) labels must remain isolated by country for filtering.
+    # ISO currency codes must agree with country despite the shared source label.
+    with pytest.raises(ValueError, match="USD requires country_code 216"):
+        fitted_system.recommend(
+            UserPreferences(cuisines=["Italian"], max_cost=100000, budget_currency="USD", country_code=37),
+            top_k=5,
+            model="popularity",
+        )
+
+    # Identical Dollar($) source labels must remain isolated by country for filtering.
     canada = fitted_system.recommend(
-        UserPreferences(cuisines=["Italian"], max_cost=100000, budget_currency="USD", country_code=37),
+        UserPreferences(cuisines=["Italian"], max_cost=100000, budget_currency="CAD", country_code=37),
         top_k=5,
         model="popularity",
     )

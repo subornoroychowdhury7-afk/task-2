@@ -706,9 +706,9 @@ class StatisticalPreprocessor:
         self.fit(df_train_det)
         return self.transform(df_train_det)
 
-    def lookup_cost_percentile(self, cost: float, currency: str) -> float:
+    def lookup_cost_percentile(self, cost: float, currency: str, country_code: int) -> float:
         """Map an explicit monetary max_cost in `currency` onto the training percentile scale."""
-        ref = self.currency_sorted_costs_.get(currency)
+        ref = self.currency_sorted_costs_.get(f"{int(country_code)}::{currency}")
         if ref is None or len(ref) == 0:
             return 0.5
         rank = float(np.searchsorted(ref, cost, side="right")) / float(len(ref))
@@ -996,7 +996,7 @@ class ContentFeatureSpace:
 
         if prefs.max_cost is not None and prefs.budget_currency and self.stat_prep_ is not None:
             # Target an affordable cost percentile around 80% of user's ceiling in that currency
-            ceiling_pct = self.stat_prep_.lookup_cost_percentile(float(prefs.max_cost), prefs.budget_currency)
+            ceiling_pct = self.stat_prep_.lookup_cost_percentile(float(prefs.max_cost), prefs.budget_currency, int(prefs.country_code))
             target_pct = float(np.clip(0.80 * ceiling_pct, 0.02, 1.0))
 
         if target_price is not None:

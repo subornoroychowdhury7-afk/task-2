@@ -362,9 +362,9 @@ def extract_canonical_brand(name: str) -> str:
         return "unknown"
     s = s.replace("’", "'").replace("‘", "'").replace("–", "-").replace("—", "-")
     # Unify known AB's / Absolute Barbecues variants before generic branch stripping.
-    alias_candidate = re.sub(r"'s\\b", "", s)
+    alias_candidate = re.sub(r"'s\b", "", s)
     alias_candidate = re.sub(r"[^a-z0-9]+", " ", alias_candidate).strip()
-    if re.match(r"^ab absolute barbecues(?:\\s|$)", alias_candidate):
+    if re.match(r"^ab absolute barbecues(?:\s|$)", alias_candidate):
         return "absolute barbecues"
     # Strip trailing hotel/location branch tags while preserving @-prefixed names like @Mango
     s = re.sub(r"\s+-\s+.*$", "", s)

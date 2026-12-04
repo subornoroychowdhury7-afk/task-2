@@ -61,7 +61,7 @@ logger = logging.getLogger(__name__)
 
 # Exact SHA-256 checksum of Dataset .csv for provenance and integrity verification
 DATASET_SHA256 = "a6dd60a62021bf7e227a7998eb242b40e11b1919c0eb7d4039b1893c541bf33d"
-ARTIFACT_SCHEMA_VERSION = "2.1"
+ARTIFACT_SCHEMA_VERSION = "2.2"
 ARTIFACT_FILENAMES = (
     "catalog.pkl",
     "sklearn_pipeline.joblib",
@@ -461,6 +461,11 @@ def clean_restaurants_deterministic(
     df["City_Clean"] = df["City"].replace(CITY_FIXES).str.replace("\ufffd", "", regex=False)
     df["Currency_Clean"] = df["Currency"].replace(CURRENCY_FIXES)
     df["Country_Name"] = df["Country Code"].map(COUNTRY_CODE_MAP).fillna("Other")
+    # Source labels are not globally unique monetary units (e.g. Dollar($)).
+    # Keep learned cost distributions country-scoped; never infer FX rates.
+    df["Currency_Partition"] = (
+        df["Country Code"].astype(int).astype(str) + "::" + df["Currency_Clean"].astype(str)
+    )
 
     # Explicit missingness and implicit-zero anomaly flags
     df["Cuisines_Missing"] = df["Cuisines"].isna().astype(int)
@@ -582,7 +587,7 @@ class StatisticalPreprocessor:
 
         self.currency_log_stats_ = {}
         self.currency_sorted_costs_ = {}
-        for cur, grp in df_tmp.groupby("Currency_Clean"):
+        for cur, grp in df_tmp.groupby("Currency_Partition"):
             arr_log = grp["Log_Cost"].to_numpy(dtype=float)
             self.currency_log_stats_[str(cur)] = (float(np.mean(arr_log)), float(np.std(arr_log, ddof=1) if len(arr_log) > 1 else 0.0))
             self.currency_sorted_costs_[str(cur)] = np.sort(grp["Cost_Imputed"].to_numpy(dtype=float))
@@ -595,7 +600,7 @@ class StatisticalPreprocessor:
         }
         self.currency_tier_pct_medians_ = {
             (str(k[0]), int(k[1])): float(v)
-            for k, v in df_tmp.groupby(["Currency_Clean", "Price range"])["Cost_Percentile"].median().items()
+            for k, v in df_tmp.groupby(["Currency_Partition", "Price range"])["Cost_Percentile"].median().items()
         }
 
         # Bayesian credibility rating prior (computed exclusively from training rated rows)
@@ -649,7 +654,7 @@ class StatisticalPreprocessor:
         """Evaluate within-currency ECDF percentiles against frozen training costs."""
         pcts = np.full(len(df), 0.5, dtype=float)
         costs = df["Cost_Imputed"].to_numpy(dtype=float)
-        curs = df["Currency_Clean"].astype(str).to_numpy()
+        curs = df["Currency_Partition"].astype(str).to_numpy()
         for cur in np.unique(curs):
             ref = self.currency_sorted_costs_.get(cur)
             if ref is None or len(ref) == 0:
@@ -671,7 +676,7 @@ class StatisticalPreprocessor:
 
         z_vals = np.zeros(len(df), dtype=float)
         log_c = df["Log_Cost"].to_numpy(dtype=float)
-        curs = df["Currency_Clean"].astype(str).to_numpy()
+        curs = df["Currency_Partition"].astype(str).to_numpy()
         for i in range(len(df)):
             mean_l, std_l = self.currency_log_stats_.get(curs[i], (0.0, 0.0))
             if std_l > 1e-8:
@@ -941,7 +946,7 @@ class ContentFeatureSpace:
         }
         self.currency_tier_pct_ = {
             (str(k[0]), int(k[1])): float(v)
-            for k, v in df_train.groupby(["Currency_Clean", "Price range"])["Cost_Percentile"].median().items()
+            for k, v in df_train.groupby(["Currency_Partition", "Price range"])["Cost_Percentile"].median().items()
         }
 
         d_exact = len(self.exact_tfidf.get_feature_names_out())

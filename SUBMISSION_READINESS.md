@@ -11,11 +11,12 @@ This document helps an evaluator distinguish verified engineering evidence from 
 - The project contains a 9,551-row restaurant catalog and a single-source recommender implementation in `restaurant_recommender.py`.
 - Five distinct ranking strategies are exposed: popularity, cuisine TF-IDF, weighted Scikit-Learn, PyTorch latent retrieval, and Keras multi-task latent retrieval.
 - Preprocessing, model evaluation, API behavior, feedback persistence, and Streamlit request paths have automated tests.
-- The last verified main-branch CI run before the current evaluation-methodology PR passed Ruff, dataset SHA-256 verification, pytest with the 80% coverage gate, and full notebook execution. The current PR must pass its own CI before this correction is treated as verified.
-- That test run reported 40 passing cases and 88.94% combined coverage.
-- The notebook source includes field-level missing/blank/cardinality/numeric-domain/sentinel/encoding audits, per-model weakest-persona diagnostics, balanced-cue held-out retrieval with Canonical_Brand-clustered confidence intervals, brand-disjoint evaluation, multi-seed stability, and warmed inference latency. Re-execute it to refresh the displayed metrics.
+- PR #6 (balanced Protocol B cues, regression tests, notebook audit instrumentation, and human-evaluation protocol) has been merged into `main` as commit `6f112f25b3cc53705ce72bc4d97690f164d6e41f`.
+- PR #6 CI passed Ruff, dataset SHA-256 verification, pytest with the 80% coverage gate, and full notebook execution. The post-merge `main` CI run is tracked separately at [run #41](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47349897664); verify its final conclusion before submission.
+- The committed notebook source includes field-level missing/blank/cardinality/numeric-domain/sentinel/encoding audits, per-model weakest-persona diagnostics, balanced-cue held-out retrieval with Canonical_Brand-clustered confidence intervals, brand-disjoint evaluation, multi-seed stability, and warmed inference latency. Re-execute it to refresh displayed metrics.
+- [DATA_AUDIT_REPORT.md](DATA_AUDIT_REPORT.md) records a raw-source audit of the committed 9,551 × 21 dataset: no null cells or duplicate restaurant IDs, 9 blank cuisine cells, zero violations in the tested numeric/service rules, 497 both-zero GPS records, 2 partial-zero GPS records, and documented encoding/currency caveats.
 
-See the [last successful main-branch CI run before this correction](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47335779014). Check the current PR's Actions run for validation of the new changes.
+See the [successful PR #6 validation run](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47348345963) and the [post-merge main run](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47349897664).
 
 ## How to interpret the evaluation
 
@@ -34,7 +35,8 @@ A valid claim is that the system has been evaluated against explicit offline cat
 ## Known prototype boundaries
 
 - **Feedback:** Like/Dislike/Not interested events are stored for audit, but do not currently update ranking weights or train the recommenders. The local SQLite file may be ephemeral on Streamlit Community Cloud.
-- **Data repair:** Restaurant-name encoding repairs are explicit and auditable. They do not imply that every address, locality, cuisine, or currency text anomaly in the source dataset has been corrected.
+- **Data repair:** Restaurant-name encoding repairs are explicit and auditable. They do not imply that every address, locality, cuisine, or currency text anomaly in the source dataset has been corrected. The field audit found 103 restaurant-name rows with replacement characters, 80 currency rows with replacement characters, and other affected text fields.
+- **Currency semantics:** The raw `Dollar($)` label is shared across Australia, Canada, Singapore, and the United States; the Philippines country group is labelled `Botswana Pula(P)`. The current implementation groups some cost statistics and currency-only budget filtering by the cleaned source label. Treat cross-country monetary comparisons and currency-only budgets as a known limitation until country-aware currency partitioning is implemented and tested. See [DATA_AUDIT_REPORT.md](DATA_AUDIT_REPORT.md).
 - **Brand diversity:** Canonical brand grouping is heuristic because the source has no authoritative brand ID.
 - **Artifacts:** The loader verifies checksums but deserializes trusted Python artifacts. Only load bundles from a trusted source.
 - **Deployment:** CI verifies the code and notebook in GitHub Actions. It does not by itself prove that the public Streamlit deployment is currently healthy; verify the live app separately before submission.

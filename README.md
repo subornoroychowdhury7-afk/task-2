@@ -67,7 +67,7 @@ The repository includes a previously trained, checksum-verified bundle in `artif
 ```powershell
 streamlit run streamlit_app.py
 ```
-The UI offers cuisine and price-tier preferences, budget and country filters, city/country and service filters, five ranking strategies, ranked restaurant details, and explanations tied to the selected strategy's actual score components. Unknown original costs are excluded from budget-qualified results unless estimated prices are explicitly enabled. Estimated prices and unrated restaurants display as estimates and `Not rated`, respectively, instead of appearing free or as a zero rating. Prices are displayed in each restaurant's local currency and are not directly comparable. With no cuisine, location, or budget preference, the app describes its output as a broad catalog ranking rather than a personalized recommendation. The Simple cuisine TF-IDF strategy requires at least one cuisine preference; the app disables its search action and the API returns a validation error when none is supplied.
+The UI offers cuisine and price-tier preferences, budget and country filters, city/country and service filters, five ranking strategies, ranked restaurant details, and explanations tied to the selected strategy's actual score components. Monetary budget queries require an explicit country; an optional source currency label is validated within that country. Cost log statistics, ECDF percentiles, and price-tier calibration are partitioned by country plus cleaned source currency label, so identical labels such as Dollar($) are never pooled across countries. Unknown original costs are excluded from budget-qualified results unless estimated prices are explicitly enabled. Estimated prices and unrated restaurants display as estimates and `Not rated`, respectively, instead of appearing free or as a zero rating. Prices are displayed in each restaurant's local currency and are not directly comparable. With no cuisine, location, or budget preference, the app describes its output as a broad catalog ranking rather than a personalized recommendation. The Simple cuisine TF-IDF strategy requires at least one cuisine preference; the app disables its search action and the API returns a validation error when none is supplied.
 
 The Streamlit table uses reader-facing labels: `Ranking Score` maps to the API field `Match_Score`, and `Price Data Source` maps to `Cost_Source`. `Price for two` uses `Cost_Imputed` when `Cost_Was_Zero == 1`; the API retains the original price and source fields. Score explanations report weighted component contributions and an approximate total, rounded for display, then list query matches as catalog facts. For latent models, the latent similarity term is not presented as an exact cuisine or location contribution.
 
@@ -93,12 +93,12 @@ python demo_app.py --artifacts artifacts --port 8000
 | `/` | `GET` | Interactive web demo UI (builds result tables safely with `document.createElement` + `textContent`). |
 | `/api/health` | `GET` | Returns `{"status": "ok", "restaurants": 9551, "keras_backend": "..."}`. |
 | `/api/docs` | `GET` | Machine-readable request schema and error codes. |
-| `/api/recommend` | `POST` | JSON object request (`Content-Type: application/json`, max 64 KB). Supports `cuisines`, `model`, `price_range`, `max_cost`, `budget_currency`, strict bool `allow_estimated_cost` (default `false`), `city`, `country_code`, strict bool `strict_city`, `strict_country`, `strict_services`, `diverse_brands`, `relax_on_empty`, `top_k`, and `weights` (`sklearn` only). |
+| `/api/recommend` | `POST` | JSON object request (`Content-Type: application/json`, max 64 KB). Supports `cuisines`, `model`, `price_range`, `max_cost` (requires `country_code`), optional `budget_currency` (must match that country), strict bool `allow_estimated_cost` (default `false`), `city`, `country_code`, strict bool `strict_city`, `strict_country`, `strict_services`, `diverse_brands`, `relax_on_empty`, `top_k`, and `weights` (`sklearn` only). |
 | `/api/similar` | `POST` | Item-to-item search (`restaurant_query` ID or name, `city`, `model`, `same_city`, `strict_unique`, `top_k`). Results include `Content_Similarity` (raw cosine), `Final_Ranking_Score` (the score used to rank), and legacy `Similarity` as an alias for raw cosine. |
 
 ### API Security & Error Codes
 - `200 OK`: Returns `{"meta": {...}, "recommendations": [...]}`. Note `Cost_Was_Zero == 1` records are excluded from `max_cost` by default and labeled `Cost_Source: "Imputed Estimate"` when `allow_estimated_cost: true`.
-- `400 Bad Request`: Malformed/non-object JSON, invalid field type/range, unsupported country code, invalid city/country combination, missing city/country for a strict location filter, `max_cost` without currency/country, or non-boolean flag (e.g., string `"false"`).
+- `400 Bad Request`: Malformed/non-object JSON, invalid field type/range, unsupported country code, invalid city/country combination, missing city/country for a strict location filter, `max_cost` without `country_code`, currency label not present in the selected country, or non-boolean flag (e.g., string `"false"`).
 - `413 Payload Too Large`: Request body exceeds `65,536` bytes.
 - `415 Unsupported Media Type`: Missing or non-`application/json` `Content-Type` header on `POST`.
 
@@ -106,13 +106,13 @@ python demo_app.py --artifacts artifacts --port 8000
 ```bash
 curl -s -X POST http://127.0.0.1:8000/api/recommend \
   -H "Content-Type: application/json" \
-  -d '{"cuisines":["Italian","Pizza"],"price_range":2,"max_cost":900,"budget_currency":"INR","city":"New Delhi","strict_city":true,"strict_services":true,"online_delivery":true,"allow_estimated_cost":false,"model":"sklearn","top_k":5}'
+  -d '{"cuisines":["Italian","Pizza"],"price_range":2,"max_cost":900,"budget_currency":"INR","country_code":1,"city":"New Delhi","strict_city":true,"strict_services":true,"online_delivery":true,"allow_estimated_cost":false,"model":"sklearn","top_k":5}'
 ```
 
 ---
 
 ## Trusted Model Persistence Notice
-Saved model directories (`artifacts/`) follow **`ARTIFACT_SCHEMA_VERSION = "2.1"`** and record Python/library versions, partial-query training configuration, masked-price evaluation conditions, and SHA-256 checksums for all 6 bundle files in `metadata.json`. Checksums detect accidental corruption; they do not authenticate a manifest stored beside the files. Because `RestaurantRecommenderSystem.load()` deserializes `sklearn_pipeline.joblib` and `catalog.pkl`, **load artifacts only from trusted local storage**.
+Saved model directories (`artifacts/`) follow **`ARTIFACT_SCHEMA_VERSION = "2.2"`** and record Python/library versions, partial-query training configuration, masked-price evaluation conditions, and SHA-256 checksums for all 6 bundle files in `metadata.json`. Checksums detect accidental corruption; they do not authenticate a manifest stored beside the files. Because `RestaurantRecommenderSystem.load()` deserializes `sklearn_pipeline.joblib` and `catalog.pkl`, **load artifacts only from trusted local storage**.
 
 ---
 

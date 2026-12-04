@@ -89,6 +89,7 @@ def test_streamlit_query_path_handles_three_preference_combinations(
             cuisines=["North Indian"],
             max_cost=900,
             budget_currency="INR",
+            country_code=1,
             city="New Delhi",
             strict_city=True,
             top_k=5,
@@ -554,10 +555,14 @@ def test_currency_aware_budget_validation_and_filtering(
     with pytest.raises(ValueError, match="requires budget_currency"):
         UserPreferences(cuisines=["Italian"], max_cost=1000)
 
+    with pytest.raises(ValueError, match="requires country_code"):
+        UserPreferences(cuisines=["Italian"], max_cost=1000, budget_currency="USD")
+
     prefs_inr = UserPreferences(
         cuisines=["North Indian"],
         max_cost=900,
         budget_currency="INR",
+        country_code=1,
         city="New Delhi",
         strict_city=True,
     )
@@ -566,6 +571,15 @@ def test_currency_aware_budget_validation_and_filtering(
     assert (recs_inr["Currency"] == "Indian Rupees(Rs.)").all()
     assert (recs_inr["Average Cost for two"] <= 900).all()
     assert (recs_inr["Cost_Was_Zero"] == 0).all()
+
+    # Identical Dollar($) labels must remain isolated by country for filtering.
+    canada = fitted_system.recommend(
+        UserPreferences(cuisines=["Italian"], max_cost=100000, budget_currency="USD", country_code=37),
+        top_k=5,
+        model="popularity",
+    )
+    assert len(canada) > 0
+    assert set(canada["Country_Name"]) == {"Canada"}
 
 
 def test_preference_input_validation() -> None:

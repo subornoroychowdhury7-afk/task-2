@@ -2745,6 +2745,26 @@ def _cluster_bootstrap_ci95(
     return mean_value, half_width
 
 
+def _select_visible_cuisine(
+    cuisines: list[str] | tuple[str, ...],
+    *,
+    random_state: int,
+    restaurant_id: int,
+) -> str:
+    """Select one cuisine uniformly, reproducibly, and independently of source tag order."""
+    ordered = sorted(
+        {str(cuisine).strip() for cuisine in cuisines if str(cuisine).strip()},
+        key=str.casefold,
+    )
+    if len(ordered) < 2:
+        raise ValueError("Cuisine holdout requires at least two distinct non-empty cuisine tags.")
+    seed = np.random.SeedSequence(
+        [int(random_state) % (2**32), int(restaurant_id) % (2**32)]
+    )
+    rng = np.random.default_rng(seed)
+    return ordered[int(rng.integers(0, len(ordered)))]
+
+
 def evaluate_heldout_generalization(
     system: RestaurantRecommenderSystem,
     n_queries: int = 80,
@@ -2760,8 +2780,10 @@ def evaluate_heldout_generalization(
     this eligible catalog subset, not the full restaurant population or user satisfaction.
 
     For each sampled anchor, the protocol:
-      1. Reveals ONLY ONE cuisine tag + strict Country_Code constraint (withholding secondary
-         cuisines, service flags, exact price range, and rating).
+      1. Reveals ONE uniformly sampled cuisine tag + strict Country_Code constraint. The
+         seeded selection is keyed by seed and Restaurant ID and sorts tags before sampling,
+         so source CSV cuisine-tag order cannot determine the visible cue. Other cuisines,
+         service flags, exact price range, and rating remain withheld.
       2. Enforces the EXACT SAME country-scoped eligible validation candidate pool
          (`Country Code == anchor["Country Code"]`, excluding anchor) across ALL models
          (Bayesian quality/popularity baseline, simple_tfidf, sklearn, pytorch, keras).
@@ -2796,7 +2818,7 @@ def evaluate_heldout_generalization(
     id_to_global_pos = {int(rid): i for i, rid in enumerate(system.df["Restaurant ID"])}
 
     # Build exact identical query + country-consistent candidate pool specs once for all models
-    query_specs: list[tuple[pd.Series, UserPreferences, np.ndarray]] = []
+    query_specs: list[tuple[pd.Series, UserPreferences, np.ndarray, str]] = []
     for anchor_idx in sampled_indices:
         anchor = system.df.loc[anchor_idx]
         anchor_pos = id_to_global_pos[int(anchor["Restaurant ID"])]
@@ -2808,20 +2830,27 @@ def evaluate_heldout_generalization(
         country_pool = val_pos_arr[pool_mask]
         if len(country_pool) == 0:
             continue
+        given_cuisine = _select_visible_cuisine(
+            cuisines,
+            random_state=system.random_state,
+            restaurant_id=int(anchor["Restaurant ID"]),
+        )
         q_prefs = UserPreferences(
-            cuisines=[str(cuisines[0])],
+            cuisines=[given_cuisine],
             country_code=anchor_cc,
             strict_country=True,
             diverse_brands=True,
         )
-        query_specs.append((anchor, q_prefs, country_pool))
+        query_specs.append((anchor, q_prefs, country_pool, given_cuisine))
 
     if len(query_specs) < min_queries:
         raise ValueError(
             f"Insufficient constructed country-consistent held-out queries ({len(query_specs)} < min_queries={min_queries})."
         )
 
-    query_brand_labels = np.asarray([str(anchor["Canonical_Brand"]) for anchor, _, _ in query_specs])
+    query_brand_labels = np.asarray(
+        [str(anchor["Canonical_Brand"]) for anchor, _, _, _ in query_specs]
+    )
     eligible_brand_count = int(eligible_anchors["Canonical_Brand"].nunique())
     sampled_brand_count = int(np.unique(query_brand_labels).size)
 
@@ -2833,10 +2862,14 @@ def evaluate_heldout_generalization(
         recalls, any_hidden_hits, cue_hits, cooccur_hits, price_hits, ratings, pool_sizes = (
             [], [], [], [], [], [], []
         )
-        for anchor, q_prefs, country_pool in query_specs:
+        for anchor, q_prefs, country_pool, given_cuisine in query_specs:
             cuisines = anchor["Cuisine_List"]
-            given_lower = str(cuisines[0]).strip().lower()
-            withheld_cuisines = {str(c).strip().lower() for c in cuisines[1:]}
+            given_lower = given_cuisine.strip().casefold()
+            withheld_cuisines = {
+                str(c).strip().casefold()
+                for c in cuisines
+                if str(c).strip() and str(c).strip().casefold() != given_lower
+            }
 
             recs = system.recommend(
                 q_prefs,
@@ -2910,6 +2943,7 @@ def evaluate_heldout_generalization(
                 required_country_rows=required_country_rows
             ),
             "CI_Method": PROTOCOL_B_CI_METHOD,
+            "Cue_Selection_Method": "seeded uniform cuisine-tag sampling; order-invariant by Restaurant ID",
             "Mean_Pool_Size": float(np.mean(pool_sizes)),
             f"Cue_Match_Rate@{k}": m_cue,
             f"Cue_Match_CI95@{k}": ci_cue,

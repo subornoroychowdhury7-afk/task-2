@@ -2903,7 +2903,7 @@ def evaluate_heldout_generalization(
             item_cue_hit = 0.0
             item_cooccur_hit = 0.0
             for c_str in recs["Cuisines"]:
-                c_set = {c.strip().lower() for c in str(c_str).split(",") if c.strip()}
+                c_set = {c.strip().casefold() for c in str(c_str).split(",") if c.strip()}
                 rec_cuisines_all.update(c_set)
                 has_cue = given_lower in c_set
                 has_hidden = bool(c_set & withheld_cuisines)

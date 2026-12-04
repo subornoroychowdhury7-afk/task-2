@@ -89,6 +89,7 @@ def test_streamlit_query_path_handles_three_preference_combinations(
             cuisines=["North Indian"],
             max_cost=900,
             budget_currency="INR",
+            country_code=1,
             city="New Delhi",
             strict_city=True,
             top_k=5,
@@ -338,9 +339,12 @@ def test_streamlit_app_renders_from_the_verified_bundle(
 
     app.number_input(key="max_cost").set_value(1000)
     app.run()
-    assert any("Choose a currency" in item.value for item in app.info)
+    assert any("Choose a country" in item.value for item in app.info)
     assert app.button(key="find_restaurants").disabled
 
+    app.selectbox(key="country_code").set_value(1)
+    app.run()
+    assert any("Choose the source currency" in item.value for item in app.info)
     app.selectbox(key="budget_currency").set_value("Indian Rupees(Rs.)")
     app.run()
     assert not app.button(key="find_restaurants").disabled
@@ -500,6 +504,7 @@ def test_strict_budget_excludes_unknown_prices_by_default_and_labels_estimates(
     zero_row = fitted_system.df[fitted_system.df["Cost_Was_Zero"] == 1].iloc[0]
     target_city = str(zero_row["City_Clean"])
     target_cur = str(zero_row["Currency_Clean"])
+    target_country = int(zero_row["Country Code"])
     imputed_cost = float(zero_row["Cost_Imputed"])
 
     # Strict budget default (allow_estimated_cost=False) MUST exclude Cost_Was_Zero == 1 rows
@@ -507,6 +512,7 @@ def test_strict_budget_excludes_unknown_prices_by_default_and_labels_estimates(
         city=target_city,
         max_cost=imputed_cost + 50.0,
         budget_currency=target_cur,
+        country_code=target_country,
         strict_city=True,
         allow_estimated_cost=False,
         diverse_brands=False,
@@ -521,6 +527,7 @@ def test_strict_budget_excludes_unknown_prices_by_default_and_labels_estimates(
         city=target_city,
         max_cost=imputed_cost + 50.0,
         budget_currency=target_cur,
+        country_code=target_country,
         strict_city=True,
         allow_estimated_cost=True,
         diverse_brands=False,
@@ -551,13 +558,17 @@ def test_strict_empty_filter_never_silently_falls_back(
 def test_currency_aware_budget_validation_and_filtering(
     fitted_system: RestaurantRecommenderSystem,
 ) -> None:
-    with pytest.raises(ValueError, match="requires budget_currency"):
+    with pytest.raises(ValueError, match="requires country_code"):
         UserPreferences(cuisines=["Italian"], max_cost=1000)
+
+    with pytest.raises(ValueError, match="requires country_code"):
+        UserPreferences(cuisines=["Italian"], max_cost=1000, budget_currency="USD")
 
     prefs_inr = UserPreferences(
         cuisines=["North Indian"],
         max_cost=900,
         budget_currency="INR",
+        country_code=1,
         city="New Delhi",
         strict_city=True,
     )
@@ -566,6 +577,23 @@ def test_currency_aware_budget_validation_and_filtering(
     assert (recs_inr["Currency"] == "Indian Rupees(Rs.)").all()
     assert (recs_inr["Average Cost for two"] <= 900).all()
     assert (recs_inr["Cost_Was_Zero"] == 0).all()
+
+    # ISO currency codes must agree with country despite the shared source label.
+    with pytest.raises(ValueError, match="USD requires country_code 216"):
+        fitted_system.recommend(
+            UserPreferences(cuisines=["Italian"], max_cost=100000, budget_currency="USD", country_code=37),
+            top_k=5,
+            model="popularity",
+        )
+
+    # Identical Dollar($) source labels must remain isolated by country for filtering.
+    canada = fitted_system.recommend(
+        UserPreferences(cuisines=["Italian"], max_cost=100000, budget_currency="CAD", country_code=37),
+        top_k=5,
+        model="popularity",
+    )
+    assert len(canada) > 0
+    assert set(canada["Country_Name"]) == {"Canada"}
 
 
 def test_preference_input_validation() -> None:

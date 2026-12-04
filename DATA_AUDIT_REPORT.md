@@ -104,10 +104,10 @@ Each country code has one distinct source currency label in this snapshot, but t
 Important interpretation and implementation risks:
 
 1. Country code 162 is mapped to the Philippines by the project's country-code map, but all 22 source rows say `Botswana Pula(P)`. This is a suspicious source-data mismatch. The audit does not guess the correct unit or rewrite the costs.
-2. The generic `Dollar($)` label is shared by country codes 14, 37, 184 and 216 (Australia, Canada, Singapore and the United States in the project map). Those are not interchangeable currencies. The current implementation uses `Currency_Clean` as a cost-statistics grouping key and resolves `USD` to the generic `Dollar($)` label; a currency-only budget can therefore span multiple country groups, and cost percentiles/log statistics can pool unlike units.
+2. The generic `Dollar($)` label is shared by country codes 14, 37, 184 and 216 (Australia, Canada, Singapore and the United States in the project map). Those are not interchangeable currencies. The correction on branch `fix/country-aware-currency-and-submission-evidence` changes learned cost-statistics keys to `Country Code + Currency_Clean`, requires `country_code` for monetary budgets, and validates that an optional currency label occurs in the selected country. It does not claim that the raw source label is a validated ISO currency identity.
 3. The 80 UK rows contain a replacement-character spelling of Pounds in the raw source. The existing explicit `CURRENCY_FIXES` repair addresses the known string corruption, but this does not resolve the generic-dollar ambiguity.
 
-**Required follow-up before making cross-country monetary claims:** use country-scoped monetary partitions or validated ISO currency identities; require an explicit country when a currency label is ambiguous; add regression tests for Australia/Canada/Singapore/US dollar separation and the country-code-162 source anomaly. Do not patch source currency labels or infer exchange rates without authoritative provenance.
+**Remaining data limitation:** country-scoped partitions prevent the model from pooling same-named currency labels across countries, but the source currency metadata itself remains unverified. In particular, country code 162 still carries the source label `Botswana Pula(P)`. Do not patch source currency labels or infer exchange rates without authoritative provenance. The code correction is pending CI review and a schema-2.2 artifact rebuild before deployment.
 
 ## Limitations
 

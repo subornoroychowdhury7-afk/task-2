@@ -373,6 +373,7 @@ def main() -> None:
             "Country",
             options=[None, *countries],
             format_func=lambda code: "Any country" if code is None else COUNTRY_CODE_MAP.get(code, str(code)),
+            key="country_code",
         )
         if country_code is None:
             city_source = df["City_Clean"]
@@ -407,9 +408,11 @@ def main() -> None:
             "filters still apply."
         )
 
-    budget_ready = max_cost_input <= 0 or bool(budget_currency)
-    if not budget_ready:
-        st.info("Choose a currency to use the maximum budget.")
+    budget_ready = max_cost_input <= 0 or (bool(budget_currency) and country_code is not None)
+    if max_cost_input > 0 and country_code is None:
+        st.info("Choose a country to scope the budget; currency labels can be shared across countries.")
+    elif max_cost_input > 0 and not budget_currency:
+        st.info("Choose the source currency label used in the selected country.")
     simple_tfidf_ready = MODEL_LABELS[model_label] != "simple_tfidf" or bool(cuisine_choices)
     if not simple_tfidf_ready:
         st.warning(

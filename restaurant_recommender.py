@@ -61,7 +61,7 @@ logger = logging.getLogger(__name__)
 
 # Exact SHA-256 checksum of Dataset .csv for provenance and integrity verification
 DATASET_SHA256 = "a6dd60a62021bf7e227a7998eb242b40e11b1919c0eb7d4039b1893c541bf33d"
-ARTIFACT_SCHEMA_VERSION = "2.1"
+ARTIFACT_SCHEMA_VERSION = "2.2"
 ARTIFACT_FILENAMES = (
     "catalog.pkl",
     "sklearn_pipeline.joblib",
@@ -223,6 +223,9 @@ CURRENCY_ALIASES: dict[str, str] = {
     "rupees": "Indian Rupees(Rs.)",
     "dollar($)": "Dollar($)",
     "usd": "Dollar($)",
+    "cad": "Dollar($)",
+    "aud": "Dollar($)",
+    "sgd": "Dollar($)",
     "dollar": "Dollar($)",
     "$": "Dollar($)",
     "pounds(£)": "Pounds(£)",
@@ -461,6 +464,11 @@ def clean_restaurants_deterministic(
     df["City_Clean"] = df["City"].replace(CITY_FIXES).str.replace("\ufffd", "", regex=False)
     df["Currency_Clean"] = df["Currency"].replace(CURRENCY_FIXES)
     df["Country_Name"] = df["Country Code"].map(COUNTRY_CODE_MAP).fillna("Other")
+    # Source labels are not globally unique monetary units (e.g. Dollar($)).
+    # Keep learned cost distributions country-scoped; never infer FX rates.
+    df["Currency_Partition"] = (
+        df["Country Code"].astype(int).astype(str) + "::" + df["Currency_Clean"].astype(str)
+    )
 
     # Explicit missingness and implicit-zero anomaly flags
     df["Cuisines_Missing"] = df["Cuisines"].isna().astype(int)
@@ -582,7 +590,7 @@ class StatisticalPreprocessor:
 
         self.currency_log_stats_ = {}
         self.currency_sorted_costs_ = {}
-        for cur, grp in df_tmp.groupby("Currency_Clean"):
+        for cur, grp in df_tmp.groupby("Currency_Partition"):
             arr_log = grp["Log_Cost"].to_numpy(dtype=float)
             self.currency_log_stats_[str(cur)] = (float(np.mean(arr_log)), float(np.std(arr_log, ddof=1) if len(arr_log) > 1 else 0.0))
             self.currency_sorted_costs_[str(cur)] = np.sort(grp["Cost_Imputed"].to_numpy(dtype=float))
@@ -595,7 +603,7 @@ class StatisticalPreprocessor:
         }
         self.currency_tier_pct_medians_ = {
             (str(k[0]), int(k[1])): float(v)
-            for k, v in df_tmp.groupby(["Currency_Clean", "Price range"])["Cost_Percentile"].median().items()
+            for k, v in df_tmp.groupby(["Currency_Partition", "Price range"])["Cost_Percentile"].median().items()
         }
 
         # Bayesian credibility rating prior (computed exclusively from training rated rows)
@@ -649,7 +657,7 @@ class StatisticalPreprocessor:
         """Evaluate within-currency ECDF percentiles against frozen training costs."""
         pcts = np.full(len(df), 0.5, dtype=float)
         costs = df["Cost_Imputed"].to_numpy(dtype=float)
-        curs = df["Currency_Clean"].astype(str).to_numpy()
+        curs = df["Currency_Partition"].astype(str).to_numpy()
         for cur in np.unique(curs):
             ref = self.currency_sorted_costs_.get(cur)
             if ref is None or len(ref) == 0:
@@ -671,7 +679,7 @@ class StatisticalPreprocessor:
 
         z_vals = np.zeros(len(df), dtype=float)
         log_c = df["Log_Cost"].to_numpy(dtype=float)
-        curs = df["Currency_Clean"].astype(str).to_numpy()
+        curs = df["Currency_Partition"].astype(str).to_numpy()
         for i in range(len(df)):
             mean_l, std_l = self.currency_log_stats_.get(curs[i], (0.0, 0.0))
             if std_l > 1e-8:
@@ -701,9 +709,9 @@ class StatisticalPreprocessor:
         self.fit(df_train_det)
         return self.transform(df_train_det)
 
-    def lookup_cost_percentile(self, cost: float, currency: str) -> float:
+    def lookup_cost_percentile(self, cost: float, currency: str, country_code: int) -> float:
         """Map an explicit monetary max_cost in `currency` onto the training percentile scale."""
-        ref = self.currency_sorted_costs_.get(currency)
+        ref = self.currency_sorted_costs_.get(f"{int(country_code)}::{currency}")
         if ref is None or len(ref) == 0:
             return 0.5
         rank = float(np.searchsorted(ref, cost, side="right")) / float(len(ref))
@@ -833,11 +841,21 @@ def validate_preferences(prefs: UserPreferences) -> None:
             raise ValueError(f"max_cost must be a finite positive number, got {prefs.max_cost}.")
         if prefs.budget_currency is None and prefs.country_code is None:
             raise ValueError(
-                "Monetary max_cost requires budget_currency (e.g., 'INR', 'Pounds(£)', 'USD') "
-                "or country_code because local currency scales vary dramatically across the 12 currencies."
+                "Monetary max_cost requires country_code, optionally with budget_currency; "
+                "a currency label alone cannot identify a unique monetary unit."
             )
     if prefs.budget_currency is not None:
+        raw_currency = str(prefs.budget_currency).strip().lower()
+        iso_country_codes = {"aud": 14, "cad": 37, "sgd": 184, "usd": 216}
+        expected_country = iso_country_codes.get(raw_currency)
+        if expected_country is not None and prefs.country_code != expected_country:
+            raise ValueError(
+                f"ISO currency code {raw_currency.upper()} requires country_code "
+                f"{expected_country}; the dataset's Dollar($) label is ambiguous."
+            )
         prefs.budget_currency = resolve_currency_name(prefs.budget_currency)
+        if prefs.country_code is None:
+            raise ValueError("budget_currency requires country_code; currency labels are not globally unique.")
 
     # Validate service flags
     _normalize_bool_pref(prefs.online_delivery, "online_delivery")
@@ -941,7 +959,7 @@ class ContentFeatureSpace:
         }
         self.currency_tier_pct_ = {
             (str(k[0]), int(k[1])): float(v)
-            for k, v in df_train.groupby(["Currency_Clean", "Price range"])["Cost_Percentile"].median().items()
+            for k, v in df_train.groupby(["Currency_Partition", "Price range"])["Cost_Percentile"].median().items()
         }
 
         d_exact = len(self.exact_tfidf.get_feature_names_out())
@@ -991,7 +1009,7 @@ class ContentFeatureSpace:
 
         if prefs.max_cost is not None and prefs.budget_currency and self.stat_prep_ is not None:
             # Target an affordable cost percentile around 80% of user's ceiling in that currency
-            ceiling_pct = self.stat_prep_.lookup_cost_percentile(float(prefs.max_cost), prefs.budget_currency)
+            ceiling_pct = self.stat_prep_.lookup_cost_percentile(float(prefs.max_cost), prefs.budget_currency, int(prefs.country_code))
             target_pct = float(np.clip(0.80 * ceiling_pct, 0.02, 1.0))
 
         if target_price is not None:
@@ -1000,8 +1018,9 @@ class ContentFeatureSpace:
             frac = float(target_price) - low_t
 
             def _pct_for_tier(tier: int) -> float:
-                if prefs.budget_currency and (prefs.budget_currency, tier) in self.currency_tier_pct_:
-                    return self.currency_tier_pct_[(prefs.budget_currency, tier)]
+                partition = f"{int(prefs.country_code)}::{prefs.budget_currency}" if prefs.budget_currency and prefs.country_code is not None else None
+                if partition and (partition, tier) in self.currency_tier_pct_:
+                    return self.currency_tier_pct_[(partition, tier)]
                 return self.price_tier_pct_.get(tier, float((tier - 0.5) / 4.0))
 
             inferred_pct = (1.0 - frac) * _pct_for_tier(low_t) + frac * _pct_for_tier(high_t)
@@ -1538,6 +1557,14 @@ class RestaurantRecommenderSystem:
     def _validate_location_preferences(self, prefs: UserPreferences) -> None:
         """Reject contradictory known city/country pairs and ambiguous city-only queries."""
         assert self.df is not None
+        if prefs.max_cost is not None and prefs.budget_currency is not None:
+            country_rows = self.df[self.df["Country Code"].eq(int(prefs.country_code))]
+            if not country_rows["Currency_Clean"].eq(prefs.budget_currency).any():
+                labels = sorted(country_rows["Currency_Clean"].dropna().astype(str).unique().tolist())
+                raise ValueError(
+                    f"budget_currency {prefs.budget_currency!r} is not present in country_code "
+                    f"{prefs.country_code}; available source labels: {labels}."
+                )
         if prefs.city is None:
             return
         city_mask = self.df["City_Clean"].astype(str).str.casefold().eq(prefs.city.casefold())
@@ -1566,11 +1593,9 @@ class RestaurantRecommenderSystem:
             if cnt == 0:
                 causes.append(f"country_code={prefs.country_code} (0 restaurants)")
         if prefs.max_cost is not None:
-            m_cur = (
-                (self.df["Currency_Clean"] == prefs.budget_currency)
-                if prefs.budget_currency
-                else (self.df["Country Code"] == int(prefs.country_code))
-            )
+            m_cur = self.df["Country Code"].eq(int(prefs.country_code))
+            if prefs.budget_currency:
+                m_cur &= self.df["Currency_Clean"].eq(prefs.budget_currency)
             obs_matches = int(
                 (m_cur & (self.df["Cost_Was_Zero"] == 0) & (self.df["Average Cost for two"] <= float(prefs.max_cost))).sum()
             )
@@ -3161,7 +3186,8 @@ def _parse_cli_args() -> argparse.Namespace:
     parser.add_argument("--cuisines", type=str, default="Italian, Pizza", help="Comma-separated preferred cuisines")
     parser.add_argument("--price-range", type=int, default=2, help="Preferred price tier (1-4)")
     parser.add_argument("--max-cost", type=float, default=None, help="Optional monetary ceiling for cost for two")
-    parser.add_argument("--budget-currency", type=str, default=None, help="Currency for max-cost (e.g. INR, GBP, USD)")
+    parser.add_argument("--budget-currency", type=str, default=None, help="Source currency label within --country-code")
+    parser.add_argument("--country-code", type=int, default=None, help="Country code required for monetary budget filters")
     parser.add_argument("--allow-estimated-cost", action="store_true", help="Permit imputed-cost rows when filtering max_cost")
     parser.add_argument("--city", type=str, default="New Delhi", help="Preferred city")
     parser.add_argument("--strict-city", action="store_true", help="Require exact city match")
@@ -3218,6 +3244,7 @@ if __name__ == "__main__":
         price_range=args.price_range,
         max_cost=args.max_cost,
         budget_currency=args.budget_currency,
+        country_code=args.country_code,
         allow_estimated_cost=args.allow_estimated_cost,
         city=args.city,
         online_delivery=True if args.online_delivery else None,

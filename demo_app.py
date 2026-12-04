@@ -47,7 +47,7 @@ API_SCHEMA_DOCS: dict[str, Any] = {
                 "cuisines": "str | list[str] | null",
                 "model": "popularity | simple_tfidf | sklearn | pytorch | keras (default: sklearn)",
                 "price_range": "int (1..4) | list[int] | null",
-                "max_cost": "float > 0 | null (requires budget_currency or country_code)",
+                "max_cost": "float > 0 | null (requires country_code; budget_currency is optional)",
                 "budget_currency": "str | null (e.g. INR, GBP, USD)",
                 "allow_estimated_cost": "strict JSON boolean (default: false)",
                 "city": "non-empty str | null; an ambiguous city requires country_code",
@@ -207,11 +207,15 @@ def build_demo_html(cities: list[str]) -> str:
         <datalist id="city-list">{city_options}</datalist>
       </div>
       <div>
+        <label>Country Code (required for budget; see dataset codes)</label>
+        <input id="country_code" type="number" step="1" min="1" placeholder="e.g. 1 for India" />
+      </div>
+      <div>
         <label>Max Cost for Two (optional)</label>
         <input id="max_cost" type="number" min="1" placeholder="e.g. 1200" />
       </div>
       <div>
-        <label>Budget Currency (required w/ Max Cost)</label>
+        <label>Budget Currency (optional; must match Country Code)</label>
         <select id="budget_currency">
           <option value="">-- Select Currency --</option>
           {currency_options}
@@ -252,6 +256,7 @@ async function runSearch() {{
     model: document.getElementById("model").value,
     price_range: document.getElementById("price_range").value ? parseInt(document.getElementById("price_range").value, 10) : null,
     city: document.getElementById("city").value || null,
+    country_code: document.getElementById("country_code").value ? parseInt(document.getElementById("country_code").value, 10) : null,
     max_cost: document.getElementById("max_cost").value ? parseFloat(document.getElementById("max_cost").value) : null,
     budget_currency: document.getElementById("budget_currency").value || null,
     allow_estimated_cost: document.getElementById("allow_estimated_cost").checked,

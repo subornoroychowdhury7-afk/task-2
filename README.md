@@ -2,7 +2,7 @@
 
 **Cognifyz Technologies — Machine Learning Internship Program**
 
-An audited, leakage-free **content-based restaurant recommendation ML prototype** matching diners by cuisine tags, ordinal price tier, strict currency-scoped budget, city/country filters, dining services (`Has Online delivery`, `Has Table booking`), and Bayesian credibility ratings.
+An audited, leakage-free **content-based restaurant recommendation ML prototype** matching diners by cuisine tags, ordinal price tier, budget, city/country filters, dining services (`Has Online delivery`, `Has Table booking`), and Bayesian credibility ratings.
 
 > **Scientific Scope Disclosure**: `Dataset .csv` contains restaurant catalog metadata and aggregate ratings—it has **no real user click, booking, or post-recommendation relevance logs**. Consequently:
 > - `Cuisine_Hit_Rate@10` measures query preference self-consistency, and `Proxy_NDCG@10` evaluates ranking against an internal rule oracle (**Protocol A**).
@@ -66,7 +66,7 @@ The repository includes a previously trained, checksum-verified bundle in `artif
 ```powershell
 streamlit run streamlit_app.py
 ```
-The UI offers cuisine and price-tier preferences, currency-aware strict budgets, city/country and service filters, five ranking strategies, ranked restaurant details, and explanations tied to the selected strategy's actual score components. Unknown original costs are excluded from budget-qualified results unless estimated prices are explicitly enabled. Estimated prices and unrated restaurants display as estimates and `Not rated`, respectively, instead of appearing free or as a zero rating. Prices are displayed in each restaurant's local currency and are not directly comparable. With no cuisine, location, or budget preference, the app describes its output as a broad catalog ranking rather than a personalized recommendation. The Simple cuisine TF-IDF strategy requires at least one cuisine preference; the app disables its search action and the API returns a validation error when none is supplied.
+The UI offers cuisine and price-tier preferences, budget and country filters, city/country and service filters, five ranking strategies, ranked restaurant details, and explanations tied to the selected strategy's actual score components. Unknown original costs are excluded from budget-qualified results unless estimated prices are explicitly enabled. Estimated prices and unrated restaurants display as estimates and `Not rated`, respectively, instead of appearing free or as a zero rating. Prices are displayed in each restaurant's local currency and are not directly comparable. With no cuisine, location, or budget preference, the app describes its output as a broad catalog ranking rather than a personalized recommendation. The Simple cuisine TF-IDF strategy requires at least one cuisine preference; the app disables its search action and the API returns a validation error when none is supplied.
 
 The Streamlit table uses reader-facing labels: `Ranking Score` maps to the API field `Match_Score`, and `Price Data Source` maps to `Cost_Source`. `Price for two` uses `Cost_Imputed` when `Cost_Was_Zero == 1`; the API retains the original price and source fields. Score explanations report weighted component contributions and an approximate total, rounded for display, then list query matches as catalog facts. For latent models, the latent similarity term is not presented as an exact cuisine or location contribution.
 

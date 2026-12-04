@@ -33,6 +33,7 @@ from restaurant_recommender import (
     RestaurantRecommenderSystem,
     StatisticalPreprocessor,
     UserPreferences,
+    _select_balanced_cuisine_cues,
     benchmark_inference_latency,
     clean_restaurants_deterministic,
     compare_item_vs_brand_disjoint,
@@ -628,6 +629,40 @@ def test_neural_partial_query_patterns_against_sklearn(
     assert (result["Returned_Count"] > 0).all()
 
 
+def test_balanced_cuisine_cue_selection_is_reproducible_and_tag_order_independent() -> None:
+    cuisines = [
+        ["Italian", "Pizza", "Mediterranean"],
+        ["North Indian", "Mughlai", "Chinese"],
+        ["Italian", "Pizza", "Mediterranean"],
+        ["North Indian", "Mughlai", "Chinese"],
+        ["Italian", "Pizza", "Mediterranean"],
+        ["North Indian", "Mughlai", "Chinese"],
+    ]
+    anchor_ids = [106, 102, 105, 101, 104, 103]
+    expected = _select_balanced_cuisine_cues(cuisines, anchor_ids, random_state=42)
+    repeated = _select_balanced_cuisine_cues(cuisines, anchor_ids, random_state=42)
+    permuted_tags = _select_balanced_cuisine_cues(
+        [list(reversed(tags)) for tags in cuisines], anchor_ids, random_state=42
+    )
+    order = [3, 5, 1, 4, 0, 2]
+    permuted_anchors = _select_balanced_cuisine_cues(
+        [cuisines[index] for index in order],
+        [anchor_ids[index] for index in order],
+        random_state=42,
+    )
+    restored = [permuted_anchors[order.index(index)] for index in range(len(order))]
+
+    assert expected == repeated == permuted_tags == restored
+    assert all(cue in {tag.casefold() for tag in tags} for cue, tags in zip(expected, cuisines, strict=True))
+    counts = pd.Series(expected).value_counts()
+    assert counts.max() - counts.min() <= 1
+    assert _select_balanced_cuisine_cues(cuisines, anchor_ids, random_state=7) != expected
+    with pytest.raises(ValueError, match="unique"):
+        _select_balanced_cuisine_cues(cuisines[:2], [1, 1], random_state=42)
+    with pytest.raises(ValueError, match="at least two distinct"):
+        _select_balanced_cuisine_cues([["Italian", " italian "]], [1], random_state=42)
+
+
 def test_country_consistent_protocol_b_and_empty_anchor_rejection(
     fitted_system: RestaurantRecommenderSystem, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -640,6 +675,7 @@ def test_country_consistent_protocol_b_and_empty_anchor_rejection(
 
     original_recommend = fitted_system.recommend
     pools_by_model: dict[str, list[tuple[int, ...]]] = {}
+    cues_by_model: dict[str, list[tuple[str, ...]]] = {}
 
     def observe_recommend(prefs, top_k=10, model="sklearn", relax_on_empty=False, candidate_indices=None):
         assert candidate_indices is not None
@@ -650,6 +686,7 @@ def test_country_consistent_protocol_b_and_empty_anchor_rejection(
         pool_countries = fitted_system.df.iloc[list(pool)]["Country Code"].to_numpy(dtype=int)
         assert (pool_countries == int(prefs.country_code)).all()
         pools_by_model.setdefault(model, []).append(pool)
+        cues_by_model.setdefault(model, []).append(tuple(str(cue) for cue in prefs.cuisines))
         return original_recommend(
             prefs,
             top_k=top_k,
@@ -670,11 +707,20 @@ def test_country_consistent_protocol_b_and_empty_anchor_rejection(
     assert "Cooccurring_Twin_Delta_CI95_vs_ScikitLearn@5" in heldout.columns
     assert heldout["CI_Method"].nunique() == 1
     assert "Canonical_Brand" in heldout.iloc[0]["CI_Method"]
+    assert heldout["Cue_Distribution"].nunique() == 1
+    assert heldout["Cue_Selection_Method"].nunique() == 1
+    assert heldout["Cue_Min_Count"].iloc[0] <= heldout["Cue_Max_Count"].iloc[0]
+    assert heldout["Cue_Selection_Method"].iloc[0].startswith("least-used eligible cuisine")
+    assert json.loads(heldout["Cue_Distribution"].iloc[0])
+    assert sum(json.loads(heldout["Cue_Distribution"].iloc[0]).values()) == heldout["Heldout_Queries"].iloc[0]
     assert heldout["Anchor_Eligibility"].str.contains("Aggregate rating >= 3.5").all()
     assert (heldout["Sampled_Brands"] >= 2).all()
     assert set(pools_by_model) == {"popularity", "simple_tfidf", "sklearn", "pytorch", "keras"}
+    assert set(cues_by_model) == set(pools_by_model)
     reference_pools = pools_by_model["popularity"]
+    reference_cues = cues_by_model["popularity"]
     assert all(pools_by_model[model] == reference_pools for model in pools_by_model)
+    assert all(cues_by_model[model] == reference_cues for model in cues_by_model)
     monkeypatch.undo()
 
     # Empty / impossible validation anchor count must raise explicit ValueError, never silent NaN

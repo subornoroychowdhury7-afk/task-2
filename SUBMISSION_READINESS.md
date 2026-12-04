@@ -11,11 +11,11 @@ This document helps an evaluator distinguish verified engineering evidence from 
 - The project contains a 9,551-row restaurant catalog and a single-source recommender implementation in `restaurant_recommender.py`.
 - Five distinct ranking strategies are exposed: popularity, cuisine TF-IDF, weighted Scikit-Learn, PyTorch latent retrieval, and Keras multi-task latent retrieval.
 - Preprocessing, model evaluation, API behavior, feedback persistence, and Streamlit request paths have automated tests.
-- The latest verified CI run on commit `364e113e1b1ba037b5eecf048f9f10a40a03498e` passed Ruff, dataset SHA-256 verification, pytest with the 80% coverage gate, and full notebook execution.
+- The last verified main-branch CI run before the current evaluation-methodology PR passed Ruff, dataset SHA-256 verification, pytest with the 80% coverage gate, and full notebook execution. The current PR must pass its own CI before this correction is treated as verified.
 - That test run reported 40 passing cases and 88.94% combined coverage.
-- The notebook reports held-out catalog retrieval experiments, a brand-disjoint split, multi-seed stability, confidence intervals, and warmed inference latency.
+- The notebook source includes field-level missing/blank/cardinality/numeric-domain/sentinel/encoding audits, per-model weakest-persona diagnostics, balanced-cue held-out retrieval with Canonical_Brand-clustered confidence intervals, brand-disjoint evaluation, multi-seed stability, and warmed inference latency. Re-execute it to refresh the displayed metrics.
 
-See the [successful CI run](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47317845339) for the automated verification record.
+See the [last successful main-branch CI run before this correction](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47335779014). Check the current PR's Actions run for validation of the new changes.
 
 ## How to interpret the evaluation
 
@@ -24,12 +24,12 @@ The supplied dataset contains restaurant metadata and aggregate ratings, not use
 Accordingly:
 
 1. Protocol A measures consistency with a predefined preference-rule oracle. It is useful for regression testing and checking whether ranking logic follows its configured rules; it is not user-behavior relevance.
-2. Protocol B measures a restricted, country-scoped catalog retrieval task on held-out validation items. Its eligibility rules exclude some catalog segments, and its results should not be generalized to every restaurant or every user.
+2. Protocol B measures a restricted, country-scoped catalog retrieval task on held-out validation items. One cuisine cue is selected per anchor with a deterministic, order-independent least-used-cuisine procedure and seeded tie-breaking; cue counts are reported. All models receive the same cue, anchor, and country-scoped candidate pool. Its eligibility rules exclude some catalog segments, and its results should not be generalized to every restaurant or every user.
 3. Quality- and price-head RMSE/MAE are auxiliary predictions of catalog attributes. They are not recommendation ranking metrics.
 4. Brand-disjoint evaluation is a cold-start robustness check under the documented heuristic brand grouping. The dataset does not provide an authoritative parent-brand identifier.
 5. Latency figures are environment-specific measurements, not a production service-level guarantee.
 
-A valid claim is that the system has been evaluated against explicit offline catalog proxies and regression checks. A claim that it has proven real-world user satisfaction would require a separate user study or interaction dataset.
+A valid claim is that the system has been evaluated against explicit offline catalog proxies and regression checks. A claim that it has proven real-world user satisfaction would require a separate user study or interaction dataset. The repository now includes a consent-aware, anonymized evaluation protocol and blank response template; no participants have been evaluated and no human results are claimed.
 
 ## Known prototype boundaries
 

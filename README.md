@@ -58,13 +58,14 @@ ruff check restaurant_recommender.py demo_app.py streamlit_app.py feedback_store
 # Full verification & coverage suite
 pytest -v --cov=restaurant_recommender --cov=demo_app --cov=feedback_store --cov-report=term-missing
 
-# Full benchmark (Protocol A, country Protocol B w/ brand-clustered 95% CIs, partial-query profiles, brand split, seeds, latency, prior sweep) & save verified v2.1 bundle
+# Full benchmark (Protocol A, country Protocol B w/ brand-clustered 95% CIs, partial-query profiles, brand split, seeds, latency, prior sweep) & save verified v2.2 bundle
 python restaurant_recommender.py --epochs 20 --benchmark --save-dir artifacts
 ```
 
 ### Streamlit UI
-The repository currently contains a checksum-verified schema-2.1 bundle in `artifacts/`. This branch changes the loader contract to schema 2.2; rebuild the bundle with the command below before launching or deploying this branch. Do not pair schema-2.2 code with the old schema-2.1 files. Install the exact environment from `requirements-lock.txt`, then rebuild:
+The repository currently contains a checksum-verified schema-2.1 bundle in `artifacts/`. This branch changes the loader contract to schema 2.2; rebuild the bundle with the command below before launching or deploying this branch. Do not pair schema-2.2 code with the old schema-2.1 files. Install the exact environment from `requirements-lock.txt`, then rebuild and launch:
 ```powershell
+python scripts/build_artifacts.py --output artifacts --epochs 15 --seed 42
 streamlit run streamlit_app.py
 ```
 The UI offers cuisine and price-tier preferences, budget and country filters, city/country and service filters, five ranking strategies, ranked restaurant details, and explanations tied to the selected strategy's actual score components. Monetary budget queries require an explicit country; an optional source currency label is validated within that country. Cost log statistics, ECDF percentiles, and price-tier calibration are partitioned by country plus cleaned source currency label, so identical labels such as Dollar($) are never pooled across countries. Unknown original costs are excluded from budget-qualified results unless estimated prices are explicitly enabled. Estimated prices and unrated restaurants display as estimates and `Not rated`, respectively, instead of appearing free or as a zero rating. Prices are displayed in each restaurant's local currency and are not directly comparable. With no cuisine, location, or budget preference, the app describes its output as a broad catalog ranking rather than a personalized recommendation. The Simple cuisine TF-IDF strategy requires at least one cuisine preference; the app disables its search action and the API returns a validation error when none is supplied.

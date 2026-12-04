@@ -417,6 +417,22 @@ def test_two_stage_preprocessing_has_zero_validation_leakage() -> None:
 def test_canonical_brand_extraction_and_brand_disjoint_split() -> None:
     assert extract_canonical_brand("Giani") == extract_canonical_brand("Giani's")
     assert extract_canonical_brand("Pizza Hut") == extract_canonical_brand("Pizza Hut Delivery")
+    assert extract_canonical_brand("AB's - Absolute Barbecues") == extract_canonical_brand(
+        "AB's Absolute Barbecues"
+    )
+    assert extract_canonical_brand("AB's - Absolute Barbecues - Hyderabad") == "absolute barbecues"
+    selector = RestaurantRecommenderSystem.__new__(RestaurantRecommenderSystem)
+    selector.df = pd.DataFrame(
+        {
+            "Canonical_Brand": [
+                extract_canonical_brand("AB's - Absolute Barbecues"),
+                extract_canonical_brand("AB's Absolute Barbecues"),
+                extract_canonical_brand("Toit"),
+            ]
+        }
+    )
+    assert selector._select_top_indices(np.array([0, 1, 2]), top_k=3, diverse_brands=True) == [0, 2]
+    assert selector._select_top_indices(np.array([0, 1, 2]), top_k=3, diverse_brands=False) == [0, 1, 2]
     assert (
         extract_canonical_brand("DePalma's Italian Cafe - Downtown")
         == extract_canonical_brand("DePalma's Italian Cafe - East Side")

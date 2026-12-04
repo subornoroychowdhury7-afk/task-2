@@ -12,7 +12,7 @@ This document helps an evaluator distinguish verified engineering evidence from 
 - Five distinct ranking strategies are exposed: popularity, cuisine TF-IDF, weighted Scikit-Learn, PyTorch latent retrieval, and Keras multi-task latent retrieval.
 - Preprocessing, model evaluation, API behavior, feedback persistence, and Streamlit request paths have automated tests.
 - PR #6 (balanced Protocol B cues, regression tests, notebook audit instrumentation, and human-evaluation protocol) has been merged into `main` as commit `6f112f25b3cc53705ce72bc4d97690f164d6e41f`.
-- PR #6 CI passed Ruff, dataset SHA-256 verification, pytest with the 80% coverage gate, and full notebook execution. The post-merge `main` CI run is tracked separately at [run #41](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47349897664); verify its final conclusion before submission.
+- PR #6 CI passed Ruff, dataset SHA-256 verification, pytest with the 80% coverage gate, and full notebook execution. The post-merge `main` run #41 also passed: **41 tests**, **89.14% combined coverage**, and **8/8 notebook code cells executed with zero errors** ([run #47349897664](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47349897664)). PR #7 separately adds persistent audit/evaluation evidence and must pass its own CI before merge.
 - The committed notebook source includes field-level missing/blank/cardinality/numeric-domain/sentinel/encoding audits, per-model weakest-persona diagnostics, balanced-cue held-out retrieval with Canonical_Brand-clustered confidence intervals, brand-disjoint evaluation, multi-seed stability, and warmed inference latency. Re-execute it to refresh displayed metrics.
 - [DATA_AUDIT_REPORT.md](DATA_AUDIT_REPORT.md) records a raw-source audit of the committed 9,551 × 21 dataset: no null cells or duplicate restaurant IDs, 9 blank cuisine cells, zero violations in the tested numeric/service rules, 497 both-zero GPS records, 2 partial-zero GPS records, and documented encoding/currency caveats.
 
@@ -45,7 +45,7 @@ A valid claim is that the system has been evaluated against explicit offline cat
 
 1. Open the live Streamlit app and run a cuisine-only query.
 2. Add a city/country constraint and demonstrate that strict filters are respected.
-3. Run a currency-scoped budget query, showing that unknown or imputed prices are not silently treated as observed costs.
+3. Run a budget query with an explicit `country_code`, showing that unknown or imputed prices are not silently treated as observed costs. Do not present currency-only budget filtering as cross-country safe until the documented currency-partition issue is fixed.
 4. Compare at least two ranking strategies and explain that their ranking objectives differ.
 5. Open the notebook's evaluation section and explain the difference between Protocol A, Protocol B, auxiliary prediction metrics, and actual user satisfaction.
 6. Show the passing CI workflow and the repository tests.

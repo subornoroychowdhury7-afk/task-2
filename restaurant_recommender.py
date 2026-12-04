@@ -1546,6 +1546,14 @@ class RestaurantRecommenderSystem:
     def _validate_location_preferences(self, prefs: UserPreferences) -> None:
         """Reject contradictory known city/country pairs and ambiguous city-only queries."""
         assert self.df is not None
+        if prefs.max_cost is not None and prefs.budget_currency is not None:
+            country_rows = self.df[self.df["Country Code"].eq(int(prefs.country_code))]
+            if not country_rows["Currency_Clean"].eq(prefs.budget_currency).any():
+                labels = sorted(country_rows["Currency_Clean"].dropna().astype(str).unique().tolist())
+                raise ValueError(
+                    f"budget_currency {prefs.budget_currency!r} is not present in country_code "
+                    f"{prefs.country_code}; available source labels: {labels}."
+                )
         if prefs.city is None:
             return
         city_mask = self.df["City_Clean"].astype(str).str.casefold().eq(prefs.city.casefold())
@@ -1574,11 +1582,9 @@ class RestaurantRecommenderSystem:
             if cnt == 0:
                 causes.append(f"country_code={prefs.country_code} (0 restaurants)")
         if prefs.max_cost is not None:
-            m_cur = (
-                (self.df["Currency_Clean"] == prefs.budget_currency)
-                if prefs.budget_currency
-                else (self.df["Country Code"] == int(prefs.country_code))
-            )
+            m_cur = self.df["Country Code"].eq(int(prefs.country_code))
+            if prefs.budget_currency:
+                m_cur &= self.df["Currency_Clean"].eq(prefs.budget_currency)
             obs_matches = int(
                 (m_cur & (self.df["Cost_Was_Zero"] == 0) & (self.df["Average Cost for two"] <= float(prefs.max_cost))).sum()
             )

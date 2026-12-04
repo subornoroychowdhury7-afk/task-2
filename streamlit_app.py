@@ -373,6 +373,7 @@ def main() -> None:
             "Country",
             options=[None, *countries],
             format_func=lambda code: "Any country" if code is None else COUNTRY_CODE_MAP.get(code, str(code)),
+            key="country_code",
         )
         if country_code is None:
             city_source = df["City_Clean"]

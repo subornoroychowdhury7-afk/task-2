@@ -6,8 +6,8 @@ An audited, leakage-free **content-based restaurant recommendation ML prototype*
 
 > **Scientific Scope Disclosure**: `Dataset .csv` contains restaurant catalog metadata and aggregate ratings—it has **no real user click, booking, or post-recommendation relevance logs**. Consequently:
 > - `Cuisine_Hit_Rate@10` measures query preference self-consistency, and `Proxy_NDCG@10` evaluates ranking against an internal rule oracle (**Protocol A**).
-> - **Protocol B** tests non-circular country-consistent masked-cuisine retrieval on unseen validation items (`val_idx`) with 95% confidence intervals, compared against both `popularity` (Bayesian quality/popularity baseline) and `simple_tfidf` baselines.
-> - Keras auxiliary regression (`RMSE`, $R^2$, Spearman $\rho$) measures catalog target prediction separately from ranking quality.
+> - **Protocol B** tests non-circular country-consistent masked-cuisine retrieval on unseen validation items (`val_idx`) with Canonical_Brand cluster-bootstrap 95% confidence intervals, compared against both `popularity` and `simple_tfidf` baselines. Its anchors are restricted to held-out rows with at least two cuisine tags, `Is_Rated == 1`, aggregate rating at least 3.5, and at least `max(2, min(k + 1, 5))` validation rows from the same country. It excludes single-cuisine, lower-rated, and unrated anchors, so it does not represent the complete catalog.
+> - Keras quality regression is reported separately from ranking. Price-head RMSE/MAE is measured on held-out rows after zeroing the full price feature block; it describes masked-input price inference from non-price catalog attributes, not a user-preference or ranking metric.
 > - `weights` in `UserPreferences` configures only the **Scikit-Learn** weighted multi-criteria engine; neural and baseline engines run distinct fixed ranking strategies (disclosed in `last_query_meta_`).
 
 ---
@@ -16,11 +16,11 @@ An audited, leakage-free **content-based restaurant recommendation ML prototype*
 
 | File | Role |
 | :--- | :--- |
-| [`restaurant_recommender.py`](restaurant_recommender.py) | Single source of truth: Stage-1 deterministic cleaning, Stage-2 train-fit statistics (`StatisticalPreprocessor`), `UserPreferences` strict validation, `ContentFeatureSpace`, 5 ranking strategies, strict budget/location filters, Protocol A/B, `compare_item_vs_brand_disjoint`, `evaluate_seed_stability`, warmed P50/P95 latency, prior sensitivity, and versioned SHA-256 `save()`/`load()`. |
+| [`restaurant_recommender.py`](restaurant_recommender.py) | Single source of truth: leakage-free preprocessing, `UserPreferences` validation, five ranking strategies, strict budget/location filters, partial-query training/evaluation, Protocol A/B, brand-disjoint and multi-seed evaluation, warmed latency, prior sensitivity, and versioned SHA-256 `save()`/`load()`. |
 | [`demo_app.py`](demo_app.py) | Hardened HTTP REST API & single-page UI (DOM `textContent` XSS-safe rendering, 64 KB body limit `413`, strict JSON bool/dict checks `400`, `Content-Type` enforcement `415`, `/api/docs`, localhost default binding). |
 | [`Task_2_Restaurant_Recommendation.ipynb`](Task_2_Restaurant_Recommendation.ipynb) | Executed Jupyter & Google Colab notebook importing directly from `restaurant_recommender.py` with zero code duplication. |
 | [`Task_2_Restaurant_Recommendation_Presentation.pptx`](Task_2_Restaurant_Recommendation_Presentation.pptx) | 11-slide technical & executive presentation generated directly from live benchmark runs. |
-| [`tests/test_recommender.py`](tests/test_recommender.py) | 20 automated `pytest` tests + coverage gate (`87%` measured locally). |
+| [`tests/test_recommender.py`](tests/test_recommender.py) | 21 automated `pytest` tests, including partial-query comparison, location validation, and transparent similarity score checks. |
 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | GitHub Actions workflow running Ruff lint, SHA-256 dataset check, `pytest-cov` (`--cov-fail-under=80`), and full end-to-end Jupyter notebook execution. |
 | [`requirements.txt`](requirements.txt) / [`requirements-dev.txt`](requirements-dev.txt) / [`requirements-lock.txt`](requirements-lock.txt) | Runtime dependencies, development/lint/notebook tools, and exact `pip freeze` lockfile. |
 | [`Dataset .csv`](Dataset%20.csv) | Included benchmark catalog (`9,551` rows; SHA-256: `a6dd60a62021bf7e227a7998eb242b40e11b1919c0eb7d4039b1893c541bf33d`). |
@@ -49,7 +49,7 @@ ruff check restaurant_recommender.py demo_app.py tests
 # Full verification & coverage suite
 pytest -v --cov=restaurant_recommender --cov=demo_app --cov-report=term-missing
 
-# Full benchmark (Protocol A, country Protocol B w/ 95% CIs, brand-disjoint split, multi-seed, latency, prior sweep) & save verified v2.0 bundle
+# Full benchmark (Protocol A, country Protocol B w/ brand-clustered 95% CIs, partial-query profiles, brand split, seeds, latency, prior sweep) & save verified v2.1 bundle
 python restaurant_recommender.py --epochs 20 --benchmark --save-dir artifacts
 ```
 
@@ -68,11 +68,11 @@ python demo_app.py --artifacts artifacts --port 8000
 | `/api/health` | `GET` | Returns `{"status": "ok", "restaurants": 9551, "keras_backend": "..."}`. |
 | `/api/docs` | `GET` | Machine-readable request schema and error codes. |
 | `/api/recommend` | `POST` | JSON object request (`Content-Type: application/json`, max 64 KB). Supports `cuisines`, `model`, `price_range`, `max_cost`, `budget_currency`, strict bool `allow_estimated_cost` (default `false`), `city`, `country_code`, strict bool `strict_city`, `strict_country`, `strict_services`, `diverse_brands`, `relax_on_empty`, `top_k`, and `weights` (`sklearn` only). |
-| `/api/similar` | `POST` | Item-to-item search (`restaurant_query` ID or name, `city`, `model`, `same_city`, `strict_unique`, `top_k`). |
+| `/api/similar` | `POST` | Item-to-item search (`restaurant_query` ID or name, `city`, `model`, `same_city`, `strict_unique`, `top_k`). Results include `Content_Similarity` (raw cosine), `Final_Ranking_Score` (the score used to rank), and legacy `Similarity` as an alias for raw cosine. |
 
 ### API Security & Error Codes
 - `200 OK`: Returns `{"meta": {...}, "recommendations": [...]}`. Note `Cost_Was_Zero == 1` records are excluded from `max_cost` by default and labeled `Cost_Source: "Imputed Estimate"` when `allow_estimated_cost: true`.
-- `400 Bad Request`: Malformed JSON, non-object JSON payload (e.g., list/scalar), invalid field range, invalid `budget_currency`, `max_cost` without currency/country, or non-boolean flag (e.g., string `"false"`).
+- `400 Bad Request`: Malformed/non-object JSON, invalid field type/range, unsupported country code, invalid city/country combination, missing city/country for a strict location filter, `max_cost` without currency/country, or non-boolean flag (e.g., string `"false"`).
 - `413 Payload Too Large`: Request body exceeds `65,536` bytes.
 - `415 Unsupported Media Type`: Missing or non-`application/json` `Content-Type` header on `POST`.
 
@@ -86,7 +86,7 @@ curl -s -X POST http://127.0.0.1:8000/api/recommend \
 ---
 
 ## Trusted Model Persistence Notice
-Saved model directories (`artifacts/`) follow **`ARTIFACT_SCHEMA_VERSION = "2.0"`** and record Python/library versions plus SHA-256 checksums for all 6 bundle files in `metadata.json`. Because `RestaurantRecommenderSystem.load()` deserializes `sklearn_pipeline.joblib` and `catalog.pkl`, **load artifacts only from trusted local storage**—tampered or mismatched bundles fail SHA-256 verification before loading.
+Saved model directories (`artifacts/`) follow **`ARTIFACT_SCHEMA_VERSION = "2.1"`** and record Python/library versions, partial-query training configuration, masked-price evaluation conditions, and SHA-256 checksums for all 6 bundle files in `metadata.json`. Checksums detect accidental corruption; they do not authenticate a manifest stored beside the files. Because `RestaurantRecommenderSystem.load()` deserializes `sklearn_pipeline.joblib` and `catalog.pkl`, **load artifacts only from trusted local storage**.
 
 ---
 
@@ -95,9 +95,10 @@ Saved model directories (`artifacts/`) follow **`ARTIFACT_SCHEMA_VERSION = "2.0"
 Local environment: Python 3.12.9, Windows 11, NumPy 2.5.5, scikit-learn 1.9.1, PyTorch 2.15.0+cpu, and Keras 3.15.1 on the PyTorch backend.
 
 - **Protocol A:** Scikit-Learn scored 97.14% Cuisine Hit Rate@10 and 0.9733 Proxy NDCG@10 on the fixed persona set. Across seeds 42, 7, 123, its Proxy NDCG mean was 0.9746 with standard deviation 0.0016. These are preference-rule metrics, not user behavior outcomes.
-- **Protocol B:** 60 held-out validation queries used the same country-scoped candidate pools for all five strategies (mean pool size 1,506.2). Co-occurring Twin Rate@10 (mean ± 95% CI half-width) was Keras 20.5% ± 7.3, PyTorch 12.2% ± 5.4, Scikit-Learn 9.2% ± 5.5, Simple TF-IDF 9.2% ± 5.5, and popularity 7.3% ± 2.9. Paired deltas versus Scikit-Learn were Keras +11.3 ± 8.4 and PyTorch +3.0 ± 2.3 percentage points for this metric. Popularity had the highest withheld-cuisine recall (61.1% ± 10.9); Keras scored 49.4% ± 11.4, PyTorch 35.8% ± 10.5, and Scikit-Learn 21.7% ± 9.3. The results show metric trade-offs rather than a universal neural-model win.
-- **Brand-disjoint cold start:** GroupShuffleSplit on Canonical_Brand produced 7,613 training rows, 1,938 validation rows, and zero overlapping brands. On 40 queries, Scikit-Learn's co-occurring twin rate changed from 12.25% (item split) to 9.00% (brand-disjoint); each model's split results are reported separately in the notebook.
-- **Seed stability:** Scikit-Learn's Protocol A Proxy NDCG standard deviation was 0.0016; PyTorch's was 0.0086 and Keras's was 0.0289 across seeds 42, 7, 123.
-- **Auxiliary predictions:** Keras validation RMSE was 0.0816 for quality and 0.0791 for price. These regression metrics are separate from recommendation ranking.
-- **Warmed latency (median / P95, ms):** popularity 2.304 / 3.101, PyTorch 4.905 / 6.549, Keras 7.736 / 9.491, Simple TF-IDF 7.807 / 8.922, and Scikit-Learn 12.696 / 14.290, measured on the local Windows CPU environment.
-- **Observed test warning:** pytest reported 14,638 repeated upstream Keras/PyTorch and NumPy deprecation warnings about __array__ not accepting a copy keyword. The suite passed; the warning did not affect the observed metrics.
+- **Partial-query checks:** Across five fixed patterns, all engines matched the requested cuisine in the cuisine-only top 10. Criteria match rates for price-only were Scikit-Learn 100%, Keras 100%, PyTorch 10%; for mixed preferences they were Scikit-Learn 92.5%, Keras 97.5%, PyTorch 60%. These descriptive top-10 checks reveal model-specific constraint-alignment differences; they are not held-out user-preference evidence.
+- **Protocol B:** All five strategies used identical country-scoped validation candidate pools (60 anchors; mean pool size 1,506.2). The sample came from 524 eligible anchors across 477 Canonical_Brand groups; 58 groups were represented in the sampled queries. Eligibility required a held-out validation row with at least two cuisine tags, `Is_Rated == 1`, aggregate rating ≥3.5, and at least five validation rows from the same country including the anchor. Thus unrated, lower-rated, and single-cuisine restaurants are not represented. Confidence intervals use a Canonical_Brand cluster bootstrap. Co-occurring Twin Rate@10 (mean ± 95% CI half-width) was Keras 17.5% ± 5.9, Scikit-Learn 9.2% ± 6.0, Simple TF-IDF 9.2% ± 5.9, PyTorch 9.0% ± 5.9, and popularity 7.3% ± 3.0. Paired deltas versus Scikit-Learn were Keras +8.3 ± 8.2 and PyTorch −0.2 ± 1.6 percentage points. Withheld-cuisine recall was highest for popularity (61.1% ± 10.8), then Keras (47.5% ± 11.6), Scikit-Learn (21.7% ± 9.3), PyTorch (21.4% ± 9.4), and Simple TF-IDF (16.1% ± 7.8). These restricted catalog-retrieval results do not establish user satisfaction or broad neural superiority.
+- **Brand-disjoint cold start:** GroupShuffleSplit on Canonical_Brand produced 7,613 training rows, 1,938 validation rows, and zero overlapping brands. In 40-query comparisons, Scikit-Learn's co-occurring twin rate was 11.0% on the item split and 9.0% on the brand-disjoint split; its cuisine hit rate changed from 83.75% to 93.0%. The notebook reports item-level and brand-disjoint metrics separately for every model.
+- **Seed stability:** Across seeds 42, 7, 123, Protocol A Proxy NDCG standard deviations were 0.0016 for Scikit-Learn, 0.0358 for PyTorch, and 0.0151 for Keras.
+- **Auxiliary predictions:** Keras quality-head validation RMSE was 0.0830 (R² 0.5499, Spearman 0.6353). Price-head validation RMSE/MAE were 0.1795/0.1353 after the price feature block was zeroed at inference. These held-out catalog targets are separate from recommendation ranking and user preference accuracy.
+- **Warmed latency (median / P95, ms):** popularity 6.192 / 8.190, PyTorch 10.949 / 15.944, Simple TF-IDF 12.715 / 15.961, Scikit-Learn 20.578 / 30.945, and Keras 22.462 / 40.347, measured on the local Windows CPU environment. Timing is machine- and load-dependent.
+- **Test run:** 21 tests passed; combined coverage was 87.93% (above the 80% gate). The suite emitted 18,614 upstream Keras/PyTorch and NumPy deprecation warnings about `__array__` not accepting a `copy` keyword; they did not fail tests.

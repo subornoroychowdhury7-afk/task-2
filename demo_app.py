@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from restaurant_recommender import (
+    COUNTRY_CODE_MAP,
     CURRENCY_ALIASES,
     DEFAULT_CRITERION_WEIGHTS,
     RestaurantRecommenderSystem,
@@ -49,13 +50,13 @@ API_SCHEMA_DOCS: dict[str, Any] = {
                 "max_cost": "float > 0 | null (requires budget_currency or country_code)",
                 "budget_currency": "str | null (e.g. INR, GBP, USD)",
                 "allow_estimated_cost": "strict JSON boolean (default: false)",
-                "city": "str | null",
-                "country_code": "int | null",
+                "city": "non-empty str | null; an ambiguous city requires country_code",
+                "country_code": f"supported dataset country code {sorted(COUNTRY_CODE_MAP)} | null",
                 "online_delivery": "strict JSON boolean | null",
                 "table_booking": "strict JSON boolean | null",
                 "min_rating": "float in [0.0, 5.0] (default: 0.0)",
-                "strict_city": "strict JSON boolean (default: false)",
-                "strict_country": "strict JSON boolean (default: false)",
+                "strict_city": "strict JSON boolean (default: false; true requires city)",
+                "strict_country": "strict JSON boolean (default: false; true requires country_code)",
                 "strict_services": "strict JSON boolean (default: false)",
                 "diverse_brands": "strict JSON boolean (default: true)",
                 "relax_on_empty": "strict JSON boolean (default: false)",
@@ -78,6 +79,11 @@ API_SCHEMA_DOCS: dict[str, Any] = {
                 "same_city": "strict JSON boolean (default: false)",
                 "strict_unique": "strict JSON boolean (default: false)",
                 "top_k": "int >= 1 (default: 5)",
+            },
+            "response_fields": {
+                "Content_Similarity": "raw cosine similarity between the seed and candidate",
+                "Final_Ranking_Score": "0.88 * cosine similarity + 0.12 * Quality_Score; score used to rank results",
+                "Similarity": "backward-compatible alias of Content_Similarity",
             },
         },
     },

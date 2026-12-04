@@ -61,7 +61,7 @@ logger = logging.getLogger(__name__)
 
 # Exact SHA-256 checksum of Dataset .csv for provenance and integrity verification
 DATASET_SHA256 = "a6dd60a62021bf7e227a7998eb242b40e11b1919c0eb7d4039b1893c541bf33d"
-ARTIFACT_SCHEMA_VERSION = "2.0"
+ARTIFACT_SCHEMA_VERSION = "2.1"
 ARTIFACT_FILENAMES = (
     "catalog.pkl",
     "sklearn_pipeline.joblib",
@@ -89,6 +89,12 @@ COUNTRY_CODE_MAP: dict[int, str] = {
     215: "United Kingdom",
     216: "United States",
 }
+
+PROTOCOL_B_ANCHOR_CRITERIA = (
+    "held-out validation anchor; at least 2 cuisine tags; Is_Rated=1; Aggregate rating >= 3.5; "
+    "and at least {required_country_rows} validation rows in the same country (anchor included)"
+)
+PROTOCOL_B_CI_METHOD = "95% percentile cluster bootstrap resampling Canonical_Brand groups"
 
 CITY_FIXES: dict[str, str] = {
     "Bras\ufffd_lia": "Brasília",
@@ -684,6 +690,21 @@ def validate_preferences(prefs: UserPreferences) -> None:
     # Validate country_code
     if prefs.country_code is not None and (isinstance(prefs.country_code, bool) or not isinstance(prefs.country_code, (int, np.integer))):
         raise ValueError(f"country_code must be an integer, got {prefs.country_code}.")
+    if prefs.country_code is not None and int(prefs.country_code) not in COUNTRY_CODE_MAP:
+        raise ValueError(
+            f"Unsupported country_code {prefs.country_code}. Supported dataset codes: {sorted(COUNTRY_CODE_MAP)}."
+        )
+
+    if prefs.city is not None:
+        if not isinstance(prefs.city, str):
+            raise ValueError(f"city must be a string or None, got {type(prefs.city).__name__}.")
+        prefs.city = prefs.city.strip()
+        if not prefs.city:
+            raise ValueError("city must be a non-empty string or None.")
+    if prefs.strict_city and prefs.city is None:
+        raise ValueError("strict_city=True requires a city.")
+    if prefs.strict_country and prefs.country_code is None:
+        raise ValueError("strict_country=True requires country_code.")
 
     # Validate weights
     if not isinstance(prefs.weights, dict) or len(prefs.weights) == 0:
@@ -901,6 +922,53 @@ def _row_cosine_block(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return (b @ a) / denom
 
 
+def _query_feature_blocks(slices: dict[str, slice]) -> tuple[tuple[slice, ...], ...]:
+    """Return cuisine, price, service, and location blocks used by partial queries."""
+    return (
+        (slices["cuisine_exact"], slices["cuisine_word"]),
+        (slices["price"],),
+        (slices["service"],),
+        (slices["location"],),
+    )
+
+
+def _mask_partial_query_features(
+    features: np.ndarray,
+    slices: dict[str, slice],
+    pattern_ids: np.ndarray,
+) -> np.ndarray:
+    """Zero absent preference blocks; bit positions represent cuisine/price/service/location."""
+    masked = np.asarray(features, dtype=np.float32).copy()
+    patterns = np.asarray(pattern_ids, dtype=np.int64).reshape(-1)
+    if len(patterns) != len(masked) or np.any(patterns < 1) or np.any(patterns > 15):
+        raise ValueError("Partial-query pattern IDs must contain one non-empty 4-bit mask per row.")
+    for bit, block_slices in enumerate(_query_feature_blocks(slices)):
+        absent = (patterns & (1 << bit)) == 0
+        if absent.any():
+            for block_slice in block_slices:
+                masked[absent, block_slice] = 0.0
+    return masked
+
+
+def _make_partial_query_training_views(
+    features: np.ndarray,
+    slices: dict[str, slice],
+    seed: int,
+    n_views: int = 2,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Create balanced, randomized views spanning all 15 non-empty preference subsets."""
+    if n_views < 1:
+        raise ValueError("n_views must be positive.")
+    base_patterns = np.resize(np.arange(1, 16, dtype=np.int64), len(features))
+    rng = np.random.default_rng(seed)
+    view_patterns = [rng.permutation(base_patterns) for _ in range(n_views)]
+    views = [
+        _mask_partial_query_features(features, slices, patterns)
+        for patterns in view_patterns
+    ]
+    return np.concatenate(views, axis=0), np.concatenate(view_patterns, axis=0)
+
+
 def _build_denoising_autoencoder(in_dim: int, latent_dim: int = 32):
     """Instantiate PyTorch DenoisingContentAutoencoder (shared by train and load)."""
     import torch
@@ -963,13 +1031,17 @@ def _build_neural_models(
 
     input_dim = int(X_train.shape[1])
 
+    query_blocks = _query_feature_blocks(slices)
+
     def _mask_random_blocks(batch_x: torch.Tensor) -> torch.Tensor:
         noisy = batch_x.clone()
         bsz = noisy.size(0)
-        for blk in ["price", "service", "location"]:
-            sl = slices[blk]
-            drop_mask = (torch.rand(bsz, 1, device=noisy.device) < 0.35).float()
-            noisy[:, sl] = noisy[:, sl] * (1.0 - drop_mask)
+        pattern_ids = torch.randint(1, 16, (bsz,), device=noisy.device)
+        for bit, block_slices in enumerate(query_blocks):
+            absent = (pattern_ids & (1 << bit)) == 0
+            if absent.any():
+                for block_slice in block_slices:
+                    noisy[absent, block_slice] = 0.0
         return noisy
 
     torch_model = _build_denoising_autoencoder(input_dim, latent_dim=32)
@@ -1041,19 +1113,24 @@ def _build_neural_models(
         loss_weights={"recon_head": 1.0, "quality_head": 0.12, "price_head": 0.12},
     )
 
-    rng = np.random.default_rng(seed)
-    X_train_masked = X_train.copy()
-    for blk in ["price", "service", "location"]:
-        sl = slices[blk]
-        mask_rows = rng.random(len(X_train_masked)) < 0.30
-        X_train_masked[mask_rows, sl] = 0.0
+    X_train_masked, train_pattern_ids = _make_partial_query_training_views(
+        X_train, slices, seed=seed, n_views=2
+    )
+    y_train_qual_augmented = np.tile(y_train_qual, 2)
+    y_train_price_augmented = np.tile(y_train_price, 2)
+    X_val_price_masked = X_val.copy()
+    X_val_price_masked[:, slices["price"]] = 0.0
 
     t1 = time.perf_counter()
     hist = keras_model.fit(
         X_train_masked,
-        {"recon_head": X_train, "quality_head": y_train_qual, "price_head": y_train_price},
+        {
+            "recon_head": np.tile(X_train, (2, 1)),
+            "quality_head": y_train_qual_augmented,
+            "price_head": y_train_price_augmented,
+        },
         validation_data=(
-            X_val,
+            X_val_price_masked,
             {"recon_head": X_val, "quality_head": y_val_qual, "price_head": y_val_price},
         ),
         epochs=epochs,
@@ -1062,15 +1139,16 @@ def _build_neural_models(
     )
     keras_train_s = time.perf_counter() - t1
 
-    val_recon_k, val_pred_qual, val_pred_price = keras_model.predict(X_val, verbose=0)
+    val_recon_k, val_pred_qual, _ = keras_model.predict(X_val, verbose=0)
     vp_q = val_pred_qual.ravel()
-    vp_p = val_pred_price.ravel()
     keras_val_recon_mse = float(np.mean((val_recon_k - X_val) ** 2))
     keras_val_rmse = float(np.sqrt(mean_squared_error(y_val_qual, vp_q)))
     keras_val_r2 = float(r2_score(y_val_qual, vp_q))
     keras_val_spearman = float(spearmanr(y_val_qual, vp_q).statistic)
-    keras_price_rmse = float(np.sqrt(mean_squared_error(y_val_price, vp_p)))
-    keras_price_mae = float(mean_absolute_error(y_val_price, vp_p))
+    _, _, val_pred_price_masked = keras_model.predict(X_val_price_masked, verbose=0)
+    vp_price_masked = val_pred_price_masked.ravel()
+    keras_price_masked_rmse = float(np.sqrt(mean_squared_error(y_val_price, vp_price_masked)))
+    keras_price_masked_mae = float(mean_absolute_error(y_val_price, vp_price_masked))
 
     return {
         "input_dim": input_dim,
@@ -1086,8 +1164,11 @@ def _build_neural_models(
         "keras_val_rmse": keras_val_rmse,
         "keras_val_r2": keras_val_r2,
         "keras_val_spearman": keras_val_spearman,
-        "keras_price_rmse": keras_price_rmse,
-        "keras_price_mae": keras_price_mae,
+        "keras_price_masked_input_rmse": keras_price_masked_rmse,
+        "keras_price_masked_input_mae": keras_price_masked_mae,
+        "keras_price_eval_condition": "price feature block zeroed for held-out validation inference",
+        "partial_query_mask_patterns": int(len(np.unique(train_pattern_ids))),
+        "partial_query_mask_views_per_row": 2,
     }
 
 
@@ -1297,6 +1378,22 @@ class RestaurantRecommenderSystem:
             if tb is not None:
                 mask &= (self.df["Table_Booking_Bin"] == tb).to_numpy()
         return mask
+
+    def _validate_location_preferences(self, prefs: UserPreferences) -> None:
+        """Reject contradictory known city/country pairs and ambiguous city-only queries."""
+        assert self.df is not None
+        if prefs.city is None:
+            return
+        city_mask = self.df["City_Clean"].astype(str).str.casefold().eq(prefs.city.casefold())
+        matching_countries = set(self.df.loc[city_mask, "Country Code"].astype(int).tolist())
+        if len(matching_countries) > 1 and prefs.country_code is None:
+            raise ValueError(
+                f"City '{prefs.city}' occurs in multiple supported countries; provide country_code."
+            )
+        if matching_countries and prefs.country_code is not None and int(prefs.country_code) not in matching_countries:
+            raise ValueError(
+                f"City '{prefs.city}' is not present in country_code {prefs.country_code}."
+            )
 
     def diagnose_empty_filters(self, prefs: UserPreferences) -> list[str]:
         """Identify which constraint(s) eliminated all eligible candidates."""
@@ -1545,6 +1642,7 @@ class RestaurantRecommenderSystem:
         """
         assert self.df is not None
         validate_preferences(prefs)
+        self._validate_location_preferences(prefs)
         if not isinstance(relax_on_empty, (bool, np.bool_)):
             raise ValueError("relax_on_empty must be a strict boolean.")
         if isinstance(top_k, bool) or not isinstance(top_k, (int, np.integer)) or int(top_k) < 1:
@@ -1696,6 +1794,10 @@ class RestaurantRecommenderSystem:
     ) -> tuple[pd.Series, pd.DataFrame]:
         """Item-to-item 'More Like This' search supporting ID and city disambiguation."""
         assert self.df is not None and self.X_all is not None and self.Z_torch is not None and self.Z_keras is not None
+        if city is not None and (not isinstance(city, str) or not city.strip()):
+            raise ValueError("city must be a non-empty string or None.")
+        if city is not None:
+            city = city.strip()
         matches_df = self.lookup_restaurants(restaurant_query, city=city)
         if len(matches_df) == 0:
             raise ValueError(f"Seed restaurant '{restaurant_query}' (city={city}) not found.")
@@ -1745,7 +1847,10 @@ class RestaurantRecommenderSystem:
             ["Restaurant ID", "Restaurant Name", "City_Clean", "Cuisines_Clean", "Price range", "Aggregate rating", "Votes"]
         ].copy()
         res = res.rename(columns={"City_Clean": "City", "Cuisines_Clean": "Cuisines"})
-        res["Similarity"] = np.round(sims[top_idx], 4)
+        res["Content_Similarity"] = np.round(sims[top_idx], 4)
+        res["Final_Ranking_Score"] = np.round(blended[top_idx], 4)
+        # Keep the original field as a compatibility alias for existing API consumers.
+        res["Similarity"] = res["Content_Similarity"]
         res.insert(0, "Rank", range(1, len(res) + 1))
         return seed_row, res.reset_index(drop=True)
 
@@ -1831,8 +1936,11 @@ class RestaurantRecommenderSystem:
             "keras_val_rmse": float(self.neural_artifacts["keras_val_rmse"]),
             "keras_val_r2": float(self.neural_artifacts["keras_val_r2"]),
             "keras_val_spearman": float(self.neural_artifacts["keras_val_spearman"]),
-            "keras_price_rmse": float(self.neural_artifacts["keras_price_rmse"]),
-            "keras_price_mae": float(self.neural_artifacts["keras_price_mae"]),
+            "keras_price_masked_input_rmse": float(self.neural_artifacts["keras_price_masked_input_rmse"]),
+            "keras_price_masked_input_mae": float(self.neural_artifacts["keras_price_masked_input_mae"]),
+            "keras_price_eval_condition": self.neural_artifacts["keras_price_eval_condition"],
+            "partial_query_mask_patterns": int(self.neural_artifacts["partial_query_mask_patterns"]),
+            "partial_query_mask_views_per_row": int(self.neural_artifacts["partial_query_mask_views_per_row"]),
             "torch_history": self.neural_artifacts["torch_history"],
             "keras_history": self.neural_artifacts["keras_history"],
         }
@@ -1931,8 +2039,11 @@ class RestaurantRecommenderSystem:
             "keras_val_rmse": meta["keras_val_rmse"],
             "keras_val_r2": meta["keras_val_r2"],
             "keras_val_spearman": meta["keras_val_spearman"],
-            "keras_price_rmse": meta["keras_price_rmse"],
-            "keras_price_mae": meta["keras_price_mae"],
+            "keras_price_masked_input_rmse": meta["keras_price_masked_input_rmse"],
+            "keras_price_masked_input_mae": meta["keras_price_masked_input_mae"],
+            "keras_price_eval_condition": meta["keras_price_eval_condition"],
+            "partial_query_mask_patterns": int(meta["partial_query_mask_patterns"]),
+            "partial_query_mask_views_per_row": int(meta["partial_query_mask_views_per_row"]),
         }
         return sys_obj
 
@@ -2157,6 +2268,108 @@ def evaluate_recommender_models(
     return summary_df, detail_df
 
 
+def evaluate_partial_query_patterns(
+    system: RestaurantRecommenderSystem,
+    k: int = 10,
+) -> pd.DataFrame:
+    """Compare sklearn and neural results on cuisine-only, price-only, location-only, service-only, and mixed queries.
+
+    This is a deterministic stress check over five representative query patterns, not a held-out
+    estimate of user preference or model superiority. ``TopK_Jaccard_vs_ScikitLearn`` reports
+    recommendation overlap, while ``Criteria_Match_Rate`` reports direct catalog-attribute matches.
+    """
+    assert system.df is not None
+    if k < 1:
+        raise ValueError("k must be >= 1.")
+    scenarios = [
+        ("cuisine_only", UserPreferences(cuisines=["Italian"])),
+        ("price_only", UserPreferences(price_range=2)),
+        ("location_only", UserPreferences(city="New Delhi", country_code=1)),
+        ("service_only", UserPreferences(online_delivery=True)),
+        (
+            "mixed",
+            UserPreferences(
+                cuisines=["North Indian"],
+                price_range=2,
+                city="New Delhi",
+                country_code=1,
+                online_delivery=True,
+            ),
+        ),
+    ]
+    model_names = ("sklearn", "pytorch", "keras")
+    rows: list[dict[str, Any]] = []
+    for pattern_name, prefs in scenarios:
+        requested_cuisines = {c.casefold() for c in _parse_cuisine_pref(prefs.cuisines)}
+        requested_prices = (
+            set(prefs.price_range)
+            if isinstance(prefs.price_range, (list, tuple, set))
+            else ({prefs.price_range} if prefs.price_range is not None else set())
+        )
+        for model_name in model_names:
+            recs = system.recommend(prefs, top_k=k, model=model_name)
+            matched = 0
+            possible = 0
+            for _, restaurant in recs.iterrows():
+                if requested_cuisines:
+                    item_cuisines = {
+                        item.strip().casefold()
+                        for item in str(restaurant["Cuisines"]).split(",")
+                        if item.strip()
+                    }
+                    matched += int(bool(requested_cuisines & item_cuisines))
+                    possible += 1
+                if requested_prices:
+                    matched += int(int(restaurant["Price range"]) in requested_prices)
+                    possible += 1
+                if prefs.city or prefs.country_code is not None:
+                    location_match = True
+                    if prefs.city:
+                        location_match &= str(restaurant["City"]).casefold() == prefs.city.casefold()
+                    if prefs.country_code is not None:
+                        location_match &= (
+                            str(restaurant["Country_Name"]) == COUNTRY_CODE_MAP[int(prefs.country_code)]
+                        )
+                    matched += int(location_match)
+                    possible += 1
+                for pref_field, column in (
+                    ("online_delivery", "Has Online delivery"),
+                    ("table_booking", "Has Table booking"),
+                ):
+                    wanted = _normalize_bool_pref(getattr(prefs, pref_field), pref_field)
+                    if wanted is not None:
+                        observed = str(restaurant[column]).strip().casefold() == "yes"
+                        matched += int(observed == wanted)
+                        possible += 1
+            rows.append(
+                {
+                    "Query_Pattern": pattern_name,
+                    "Model": model_name,
+                    "Returned_Count": int(len(recs)),
+                    f"Criteria_Match_Rate@{k}": float(matched / possible) if possible else 0.0,
+                    f"Mean_Rating@{k}": float(recs["Aggregate rating"].mean()) if len(recs) else 0.0,
+                    "TopK_Restaurant_IDs": tuple(recs["Restaurant ID"].astype(int).tolist()),
+                }
+            )
+
+    comparison = pd.DataFrame(rows)
+    sklearn_ids = {
+        pattern: set(row["TopK_Restaurant_IDs"])
+        for pattern, row in comparison[comparison["Model"] == "sklearn"].set_index("Query_Pattern").iterrows()
+    }
+    overlap_values: list[float] = []
+    for _, row in comparison.iterrows():
+        rec_ids = set(row["TopK_Restaurant_IDs"])
+        reference = sklearn_ids[str(row["Query_Pattern"])]
+        union = rec_ids | reference
+        overlap_values.append(float(len(rec_ids & reference) / len(union)) if union else 1.0)
+    comparison[f"TopK_Jaccard_vs_ScikitLearn@{k}"] = overlap_values
+    numeric = comparison.select_dtypes(include=[np.number]).to_numpy(dtype=float)
+    if not np.isfinite(numeric).all():
+        raise RuntimeError("Partial-query comparison produced non-finite metrics.")
+    return comparison.drop(columns="TopK_Restaurant_IDs")
+
+
 def _mean_and_ci95(values: list[float]) -> tuple[float, float]:
     """Compute sample mean and 95% confidence interval half-width cleanly."""
     if not values:
@@ -2171,6 +2384,36 @@ def _mean_and_ci95(values: list[float]) -> tuple[float, float]:
     return mean_v, half_ci
 
 
+def _cluster_bootstrap_ci95(
+    values: list[float] | np.ndarray,
+    clusters: list[str] | np.ndarray,
+    *,
+    n_resamples: int = 2000,
+    random_state: int = 42,
+) -> tuple[float, float]:
+    """Return query-weighted mean and conservative 95% half-width from a cluster bootstrap."""
+    arr = np.asarray(values, dtype=float).reshape(-1)
+    labels = np.asarray(clusters, dtype=str).reshape(-1)
+    if len(arr) == 0 or len(arr) != len(labels):
+        raise ValueError("Cluster-bootstrap values and labels must have the same non-zero length.")
+    if not np.isfinite(arr).all():
+        raise RuntimeError("Non-finite value encountered during cluster bootstrap.")
+    unique, inverse = np.unique(labels, return_inverse=True)
+    if len(unique) < 2:
+        raise ValueError("Cluster bootstrap requires at least two distinct Canonical_Brand groups.")
+    if n_resamples < 100:
+        raise ValueError("n_resamples must be at least 100 for a stable 95% interval.")
+    sums = np.bincount(inverse, weights=arr)
+    counts = np.bincount(inverse)
+    rng = np.random.default_rng(random_state)
+    sampled_groups = rng.integers(0, len(unique), size=(n_resamples, len(unique)))
+    resampled_means = sums[sampled_groups].sum(axis=1) / counts[sampled_groups].sum(axis=1)
+    mean_value = float(arr.mean())
+    lower, upper = np.quantile(resampled_means, [0.025, 0.975])
+    half_width = float(max(mean_value - lower, upper - mean_value))
+    return mean_value, half_width
+
+
 def evaluate_heldout_generalization(
     system: RestaurantRecommenderSystem,
     n_queries: int = 80,
@@ -2179,25 +2422,31 @@ def evaluate_heldout_generalization(
 ) -> pd.DataFrame:
     """Protocol B — Non-Circular, Country-Consistent Held-Out Validation Retrieval.
 
-    Constructs queries strictly from unseen held-out validation restaurants (`self.val_idx`)
-    that carry >= 2 cuisine tags and real customer ratings (> 0):
+    Constructs queries from this restricted subset of unseen held-out validation restaurants:
+    at least 2 cuisine tags, `Is_Rated == 1`, `Aggregate rating >= 3.5`, and at least
+    `max(2, min(k + 1, 5))` validation rows in the same country (including the anchor).
+    This excludes unrated, lower-rated, and single-cuisine anchors; results therefore describe
+    this eligible catalog subset, not the full restaurant population or user satisfaction.
+
+    For each sampled anchor, the protocol:
       1. Reveals ONLY ONE cuisine tag + strict Country_Code constraint (withholding secondary
          cuisines, service flags, exact price range, and rating).
       2. Enforces the EXACT SAME country-scoped eligible validation candidate pool
          (`Country Code == anchor["Country Code"]`, excluding anchor) across ALL models
          (Bayesian quality/popularity baseline, simple_tfidf, sklearn, pytorch, keras).
-      3. Rejects insufficient samples (`< min_queries`) and NaN metrics, returning sample
-         counts and 95% confidence interval half-widths alongside means.
+      3. Rejects insufficient samples (`< min_queries`) and non-finite metrics, returning
+         counts, eligibility disclosure, and Canonical_Brand cluster-bootstrap 95% intervals.
     """
     assert system.df is not None and system.val_idx is not None
     df_val = system.df.iloc[system.val_idx]
     val_country_counts = df_val["Country Code"].value_counts().to_dict()
+    required_country_rows = max(2, min(k + 1, 5))
 
     eligible_anchors = df_val[
         (df_val["Cuisine_Count"] >= 2)
         & (df_val["Is_Rated"] == 1)
         & (df_val["Aggregate rating"] >= 3.5)
-        & (df_val["Country Code"].map(val_country_counts).fillna(0) >= max(2, min(k + 1, 5)))
+        & (df_val["Country Code"].map(val_country_counts).fillna(0) >= required_country_rows)
     ]
     if len(eligible_anchors) < min_queries:
         raise ValueError(
@@ -2240,6 +2489,10 @@ def evaluate_heldout_generalization(
         raise ValueError(
             f"Insufficient constructed country-consistent held-out queries ({len(query_specs)} < min_queries={min_queries})."
         )
+
+    query_brand_labels = np.asarray([str(anchor["Canonical_Brand"]) for anchor, _, _ in query_specs])
+    eligible_brand_count = int(eligible_anchors["Canonical_Brand"].nunique())
+    sampled_brand_count = int(np.unique(query_brand_labels).size)
 
     models = ["popularity", "simple_tfidf", "sklearn", "pytorch", "keras"]
     rows: list[dict[str, Any]] = []
@@ -2293,17 +2546,39 @@ def evaluate_heldout_generalization(
 
         query_metrics[model_name] = {"cooccurring_twin": cooccur_hits}
 
-        m_cue, ci_cue = _mean_and_ci95(cue_hits)
-        m_rec, ci_rec = _mean_and_ci95(recalls)
-        m_hid, ci_hid = _mean_and_ci95(any_hidden_hits)
-        m_coo, ci_coo = _mean_and_ci95(cooccur_hits)
-        m_prc, ci_prc = _mean_and_ci95(price_hits)
-        m_rat, ci_rat = _mean_and_ci95(ratings)
+        metric_vectors = {
+            "cue": cue_hits,
+            "recall": recalls,
+            "hidden_hit": any_hidden_hits,
+            "cooccurring_twin": cooccur_hits,
+            "hidden_price": price_hits,
+            "rating": ratings,
+        }
+        metric_stats: dict[str, tuple[float, float]] = {}
+        for metric_index, (metric_name, values) in enumerate(metric_vectors.items()):
+            metric_stats[metric_name] = _cluster_bootstrap_ci95(
+                values,
+                query_brand_labels,
+                random_state=system.random_state + (len(rows) + 1) * 1009 + metric_index,
+            )
+        m_cue, ci_cue = metric_stats["cue"]
+        m_rec, ci_rec = metric_stats["recall"]
+        m_hid, ci_hid = metric_stats["hidden_hit"]
+        m_coo, ci_coo = metric_stats["cooccurring_twin"]
+        m_prc, ci_prc = metric_stats["hidden_price"]
+        m_rat, ci_rat = metric_stats["rating"]
 
         rows.append({
             "Model": model_name,
             "Ranking_Strategy": RANKING_STRATEGIES[model_name],
             "Heldout_Queries": len(query_specs),
+            "Eligible_Anchors": int(len(eligible_anchors)),
+            "Eligible_Brands": eligible_brand_count,
+            "Sampled_Brands": sampled_brand_count,
+            "Anchor_Eligibility": PROTOCOL_B_ANCHOR_CRITERIA.format(
+                required_country_rows=required_country_rows
+            ),
+            "CI_Method": PROTOCOL_B_CI_METHOD,
             "Mean_Pool_Size": float(np.mean(pool_sizes)),
             f"Cue_Match_Rate@{k}": m_cue,
             f"Cue_Match_CI95@{k}": ci_cue,
@@ -2324,13 +2599,17 @@ def evaluate_heldout_generalization(
         "simple_tfidf": "SimpleTFIDF",
         "sklearn": "ScikitLearn",
     }
-    for row in rows:
+    for model_index, row in enumerate(rows):
         model_name = str(row["Model"])
         model_values = np.asarray(query_metrics[model_name]["cooccurring_twin"], dtype=float)
-        for baseline_name, baseline_label in baseline_labels.items():
+        for baseline_index, (baseline_name, baseline_label) in enumerate(baseline_labels.items()):
             baseline_values = np.asarray(query_metrics[baseline_name]["cooccurring_twin"], dtype=float)
-            paired_deltas = (model_values - baseline_values).tolist()
-            delta_mean, delta_ci95 = _mean_and_ci95(paired_deltas)
+            paired_deltas = model_values - baseline_values
+            delta_mean, delta_ci95 = _cluster_bootstrap_ci95(
+                paired_deltas,
+                query_brand_labels,
+                random_state=system.random_state + 10000 + model_index * 101 + baseline_index,
+            )
             row[f"Cooccurring_Twin_Delta_vs_{baseline_label}@{k}"] = delta_mean
             row[f"Cooccurring_Twin_Delta_CI95_vs_{baseline_label}@{k}"] = delta_ci95
 

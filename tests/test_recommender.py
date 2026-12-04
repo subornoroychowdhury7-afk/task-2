@@ -36,6 +36,7 @@ from restaurant_recommender import (
     compute_file_sha256,
     default_user_scenarios,
     evaluate_heldout_generalization,
+    evaluate_partial_query_patterns,
     evaluate_recommender_models,
     evaluate_seed_stability,
     extract_canonical_brand,
@@ -247,6 +248,14 @@ def test_preference_input_validation() -> None:
         UserPreferences(online_delivery="maybe")
     with pytest.raises(ValueError, match="allow_estimated_cost"):
         UserPreferences(allow_estimated_cost="false")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="city must be a string"):
+        UserPreferences(city=123)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="strict_city=True requires a city"):
+        UserPreferences(strict_city=True)
+    with pytest.raises(ValueError, match="strict_country=True requires country_code"):
+        UserPreferences(strict_country=True)
+    with pytest.raises(ValueError, match="Unsupported country_code"):
+        UserPreferences(country_code=999)
 
 
 def test_item_similarity_and_disambiguation(fitted_system: RestaurantRecommenderSystem) -> None:
@@ -259,10 +268,34 @@ def test_item_similarity_and_disambiguation(fitted_system: RestaurantRecommender
     seed_row, sim_df = fitted_system.recommend_similar(first_id, top_k=5, model="sklearn")
     assert int(seed_row["Restaurant ID"]) == first_id
     assert len(sim_df) == 5
+    assert {"Content_Similarity", "Final_Ranking_Score", "Similarity"}.issubset(sim_df.columns)
+    np.testing.assert_allclose(sim_df["Similarity"], sim_df["Content_Similarity"])
+    assert sim_df["Final_Ranking_Score"].is_monotonic_decreasing
 
     seed_lps, sim_lps = fitted_system.recommend_similar("Le Petit Souffle", top_k=5, model="sklearn")
     assert seed_lps["Restaurant Name"] == "Le Petit Souffle"
     assert "Le Petit Souffle" not in set(sim_lps["Restaurant Name"])
+
+
+def test_neural_partial_query_patterns_against_sklearn(
+    fitted_system: RestaurantRecommenderSystem,
+) -> None:
+    assert fitted_system.neural_artifacts["partial_query_mask_patterns"] == 15
+    assert fitted_system.neural_artifacts["partial_query_mask_views_per_row"] == 2
+    price_score = fitted_system.neural_artifacts["keras_price_masked_input_rmse"]
+    assert np.isfinite(price_score) and price_score >= 0
+    assert "price feature block zeroed" in fitted_system.neural_artifacts["keras_price_eval_condition"]
+
+    result = evaluate_partial_query_patterns(fitted_system, k=5)
+    assert len(result) == 15
+    assert set(result["Query_Pattern"]) == {
+        "cuisine_only", "price_only", "location_only", "service_only", "mixed"
+    }
+    assert set(result["Model"]) == {"sklearn", "pytorch", "keras"}
+    assert np.isfinite(result.select_dtypes(include=[np.number]).to_numpy(dtype=float)).all()
+    sklearn_rows = result[result["Model"] == "sklearn"]
+    assert (sklearn_rows["TopK_Jaccard_vs_ScikitLearn@5"] == 1.0).all()
+    assert (result["Returned_Count"] > 0).all()
 
 
 def test_country_consistent_protocol_b_and_empty_anchor_rejection(
@@ -305,6 +338,10 @@ def test_country_consistent_protocol_b_and_empty_anchor_rejection(
     assert "Hidden_Cuisine_Hit_CI95@5" in heldout.columns
     assert "Hidden_Price_Exact_CI95@5" in heldout.columns
     assert "Cooccurring_Twin_Delta_CI95_vs_ScikitLearn@5" in heldout.columns
+    assert heldout["CI_Method"].nunique() == 1
+    assert "Canonical_Brand" in heldout.iloc[0]["CI_Method"]
+    assert heldout["Anchor_Eligibility"].str.contains("Aggregate rating >= 3.5").all()
+    assert (heldout["Sampled_Brands"] >= 2).all()
     assert set(pools_by_model) == {"popularity", "simple_tfidf", "sklearn", "pytorch", "keras"}
     reference_pools = pools_by_model["popularity"]
     assert all(pools_by_model[model] == reference_pools for model in pools_by_model)
@@ -342,8 +379,13 @@ def test_serialization_versioning_and_tamper_detection(
     assert meta["artifact_version"] == ARTIFACT_SCHEMA_VERSION
     assert "python" in meta["environment"]
     assert len(meta["file_checksums"]) == 6
+    assert meta["keras_price_eval_condition"] == fitted_system.neural_artifacts["keras_price_eval_condition"]
+    assert "keras_price_masked_input_rmse" in meta
 
     loaded = RestaurantRecommenderSystem.load(save_dir)
+    assert loaded.neural_artifacts["keras_price_masked_input_rmse"] == pytest.approx(
+        fitted_system.neural_artifacts["keras_price_masked_input_rmse"]
+    )
     prefs = UserPreferences(
         cuisines=["Italian", "Pizza"],
         price_range=2,
@@ -414,6 +456,21 @@ def test_api_validation_security_and_xss_safe_dom(
         assert "JSON boolean" in body_sb["error"]
         code_null, _ = handle_recommend_payload(fitted_system, {field: None})
         assert code_null == 400
+
+    for invalid_location in (
+        {"city": 123, "strict_city": True},
+        {"city": "New Delhi", "country_code": 215, "strict_city": True, "strict_country": True},
+        {"strict_city": True},
+        {"country_code": 999},
+    ):
+        code_loc, body_loc = handle_recommend_payload(fitted_system, invalid_location)
+        assert code_loc == 400
+        assert "error" in body_loc
+
+    code_sim_city, _ = handle_similar_payload(
+        fitted_system, {"restaurant_query": "Le Petit Souffle", "city": 123}
+    )
+    assert code_sim_city == 400
 
     # 4. Safe DOM rendering (no innerHTML XSS sink for restaurant rows)
     html_src = build_demo_html(["New Delhi", "<script>alert(1)</script>"])
@@ -486,17 +543,25 @@ def test_api_validation_security_and_xss_safe_dom(
             urllib.request.urlopen(req_list, timeout=5)
         assert exc_400.value.code == 400
 
-        # Oversized body (> 64 KB) -> HTTP 413
-        oversized = b'{"cuisines": "' + b"a" * (MAX_REQUEST_BYTES + 100) + b'"}'
-        req_big = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/recommend",
-            data=oversized,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with pytest.raises(urllib.error.HTTPError) as exc_413:
-            urllib.request.urlopen(req_big, timeout=5)
-        assert exc_413.value.code == 413
+        # Oversized Content-Length (> 64 KB) is rejected before the server reads the body.
+        # Send only headers so Windows does not reset a client still transmitting a rejected body.
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+            client.sendall(
+                (
+                    "POST /api/recommend HTTP/1.1\r\n"
+                    "Host: 127.0.0.1\r\n"
+                    "Content-Type: application/json\r\n"
+                    f"Content-Length: {MAX_REQUEST_BYTES + 100}\r\n"
+                    "Connection: close\r\n\r\n"
+                ).encode("ascii")
+            )
+            response = b""
+            while b"\r\n\r\n" not in response:
+                chunk = client.recv(1024)
+                if not chunk:
+                    break
+                response += chunk
+        assert response.startswith(b"HTTP/1.0 413") or response.startswith(b"HTTP/1.1 413")
 
         # Malformed and negative Content-Length headers -> HTTP 400
         for invalid_length in ("not-a-number", "-1"):
@@ -522,6 +587,7 @@ def test_api_validation_security_and_xss_safe_dom(
         def raise_unexpected(*args, **kwargs):
             raise RuntimeError("unexpected test failure")
 
+        original_recommend = fitted_system.recommend
         monkeypatch.setattr(fitted_system, "recommend", raise_unexpected)
         req_unexpected = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/recommend",
@@ -533,6 +599,8 @@ def test_api_validation_security_and_xss_safe_dom(
             urllib.request.urlopen(req_unexpected, timeout=5)
         assert exc_500.value.code == 500
         assert b"Internal server error" in exc_500.value.read()
+
+        monkeypatch.setattr(fitted_system, "recommend", original_recommend)
 
         # Wrong Content-Type -> HTTP 415
         req_ct = urllib.request.Request(

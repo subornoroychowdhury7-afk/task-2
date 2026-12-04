@@ -56,7 +56,7 @@ jobs:
           notebook = json.loads(Path('/tmp/executed_task2.ipynb').read_text(encoding='utf-8'))
           for cell_index in (2, 9):
               cell = notebook['cells'][cell_index]
-              print(f'\\n===== NOTEBOOK CELL {cell_index} OUTPUT =====', flush=True)
+              print(); print(f'===== NOTEBOOK CELL {cell_index} OUTPUT =====', flush=True)
               for output in cell.get('outputs', []):
                   if output.get('output_type') == 'stream':
                       print(''.join(output.get('text', [])), end='', flush=True)

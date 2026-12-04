@@ -39,6 +39,7 @@ from restaurant_recommender import (
     compute_file_sha256,
     default_user_scenarios,
     evaluate_heldout_generalization,
+    _select_visible_cuisine,
     evaluate_partial_query_patterns,
     evaluate_recommender_models,
     evaluate_seed_stability,
@@ -628,6 +629,24 @@ def test_neural_partial_query_patterns_against_sklearn(
     assert (result["Returned_Count"] > 0).all()
 
 
+def test_protocol_b_visible_cuisine_selection_is_seeded_and_order_invariant() -> None:
+    cuisines = ["Italian", "Pizza", "Mediterranean"]
+    selected = _select_visible_cuisine(
+        cuisines, random_state=42, restaurant_id=12345
+    )
+    assert selected in cuisines
+    assert _select_visible_cuisine(
+        list(reversed(cuisines)), random_state=42, restaurant_id=12345
+    ) == selected
+    assert _select_visible_cuisine(
+        cuisines, random_state=42, restaurant_id=12345
+    ) == selected
+    with pytest.raises(ValueError, match="at least two"):
+        _select_visible_cuisine(
+            ["Italian"], random_state=42, restaurant_id=12345
+        )
+
+
 def test_country_consistent_protocol_b_and_empty_anchor_rejection(
     fitted_system: RestaurantRecommenderSystem, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -670,6 +689,7 @@ def test_country_consistent_protocol_b_and_empty_anchor_rejection(
     assert "Cooccurring_Twin_Delta_CI95_vs_ScikitLearn@5" in heldout.columns
     assert heldout["CI_Method"].nunique() == 1
     assert "Canonical_Brand" in heldout.iloc[0]["CI_Method"]
+    assert heldout["Cue_Selection_Method"].str.contains("order-invariant").all()
     assert heldout["Anchor_Eligibility"].str.contains("Aggregate rating >= 3.5").all()
     assert (heldout["Sampled_Brands"] >= 2).all()
     assert set(pools_by_model) == {"popularity", "simple_tfidf", "sklearn", "pytorch", "keras"}

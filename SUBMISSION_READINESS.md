@@ -4,53 +4,53 @@
 **Repository:** [task-2](https://github.com/subornoroychowdhury7-afk/task-2)  
 **Live application:** [Streamlit demo](https://task002.streamlit.app/)
 
-This document helps an evaluator distinguish verified engineering evidence from prototype limitations. It is intentionally conservative: metrics are not presented as proof of real-world user satisfaction.
+This document separates verified engineering evidence from prototype limitations. It does not present offline proxy metrics as proof of real-world user satisfaction.
 
-## Verified repository evidence
+## Verified repository and CI evidence
 
 - The project contains a 9,551-row restaurant catalog and a single-source recommender implementation in `restaurant_recommender.py`.
 - Five distinct ranking strategies are exposed: popularity, cuisine TF-IDF, weighted Scikit-Learn, PyTorch latent retrieval, and Keras multi-task latent retrieval.
 - Preprocessing, model evaluation, API behavior, feedback persistence, and Streamlit request paths have automated tests.
-- PR #6 (balanced Protocol B cues, regression tests, notebook audit instrumentation, and human-evaluation protocol) is merged into `main` as commit `6f112f25b3cc53705ce72bc4d97690f164d6e41f`.
-- PR #7 (raw dataset audit, reproducible CI output capture, and executed-notebook evidence artifact) is merged into `main` as commit `6b3b7f5b2be6fed2b89a6f9be87d782740e6dec1`.
-- PR #6 CI passed Ruff, dataset SHA-256 verification, pytest with the 80% coverage gate, and full notebook execution. PR #7 validation passed all 10 workflow steps, including audit/evaluation output capture and executed-notebook artifact upload ([run #47351471629](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47351471629)). PR #7 post-merge `main` run #47 completed successfully ([run #47353334957](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47353334957)).
-- The committed notebook source includes field-level missing/blank/cardinality/numeric-domain/sentinel/encoding audits, per-model weakest-persona diagnostics, balanced-cue held-out retrieval with Canonical_Brand-clustered confidence intervals, brand-disjoint evaluation, multi-seed stability, and warmed inference latency. Re-execute it to refresh displayed metrics.
-- [DATA_AUDIT_REPORT.md](DATA_AUDIT_REPORT.md) records a raw-source audit of the committed 9,551 × 21 dataset: no null cells or duplicate restaurant IDs, 9 blank cuisine cells, zero violations in the tested numeric/service rules, 497 both-zero GPS records, 2 partial-zero GPS records, and documented encoding/currency caveats.
+- PR #6 (balanced Protocol B cue selection, regression tests, notebook audit instrumentation, and human-evaluation protocol) and PR #7 (raw dataset audit and reproducible CI evidence capture) are merged into `main`.
+- PR #8 (country-aware currency statistics and budget filters, country-scoped API/UI contracts, schema-2.2 artifacts, and regression tests) is merged into `main` as commit `9607766285649129913e74ae92f20dc5b66809f7`.
+- Post-merge CI run [#47373559689](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47373559689) passed on the current `main` head. It verified Ruff, the dataset SHA-256, schema-2.2 artifact construction and upload, the test suite, coverage, and full notebook execution.
+- CI evidence from run #47373559689: 41 tests passed; coverage was 88.91% against an 80% gate; the notebook executed 8/8 cells with zero errors; the dataset SHA-256 matched `a6dd60a62021bf7e227a7998eb242b40e11b1919c0eb7d4039b1893c541bf33d`. The schema-2.2 deployment bundle and executed notebook were uploaded as workflow artifacts.
+- The committed notebook includes field-level data-quality/domain audits, per-model diagnostics, balanced-cue held-out retrieval, brand-disjoint evaluation, multi-seed stability, and warmed inference latency. Re-execute it to refresh empirical outputs.
 
-See the [successful PR #6 validation run](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47348345963) and the [post-merge main run](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47349897664).
+## Live application smoke test
+
+The live Streamlit app was opened successfully by the project owner. A country-scoped India budget query returned ten listed restaurants; all displayed the source currency label `Indian Rupees(Rs.)` and observed average costs for two at or below ₹1,000. This is a user-reported manual smoke test, not an independently captured deployment log or a comprehensive UI test. The returned results spanned multiple Indian cities, which is expected when India is selected without a city restriction.
 
 ## How to interpret the evaluation
 
 The supplied dataset contains restaurant metadata and aggregate ratings, not user click-through, booking, conversion, or post-recommendation satisfaction labels.
 
-Accordingly:
-
-1. Protocol A measures consistency with a predefined preference-rule oracle. It is useful for regression testing and checking whether ranking logic follows its configured rules; it is not user-behavior relevance.
-2. Protocol B measures a restricted, country-scoped catalog retrieval task on held-out validation items. Interpret results metric-by-metric: popularity can lead on mean catalog rating and withheld-cuisine recall while personalized models lead on explicit cue alignment. This is an objective trade-off, not evidence that every neural model is superior; do not collapse the table into a single winner. One cuisine cue is selected per anchor with a deterministic, order-independent least-used-cuisine procedure and seeded tie-breaking; cue counts are reported. All models receive the same cue, anchor, and country-scoped candidate pool. Its eligibility rules exclude some catalog segments, and its results should not be generalized to every restaurant or every user.
-3. Quality- and price-head RMSE/MAE are auxiliary predictions of catalog attributes. They are not recommendation ranking metrics.
-4. Brand-disjoint evaluation is a cold-start robustness check under the documented heuristic brand grouping. The dataset does not provide an authoritative parent-brand identifier.
+1. Protocol A measures consistency with a predefined preference-rule oracle. It is useful for regression testing; it is not user-behavior relevance.
+2. Protocol B measures a restricted, country-scoped catalog retrieval task on held-out validation items. Interpret results metric-by-metric; different strategies optimize different objectives. One cuisine cue is selected per anchor using a deterministic, order-independent least-used-cuisine procedure with seeded tie-breaking. All models receive the same cue, anchor, and country-scoped candidate pool. Eligibility rules exclude some catalog segments, so results should not be generalized to every restaurant or user.
+3. Quality- and price-head RMSE/MAE are auxiliary predictions of catalog attributes, not recommendation ranking metrics.
+4. Brand-disjoint evaluation is a cold-start robustness check under heuristic brand grouping. The dataset has no authoritative parent-brand identifier.
 5. Latency figures are environment-specific measurements, not a production service-level guarantee.
 
-A valid claim is that the system has been evaluated against explicit offline catalog proxies and regression checks. A claim that it has proven real-world user satisfaction would require a separate user study or interaction dataset. The repository now includes a consent-aware, anonymized evaluation protocol and blank response template; no participants have been evaluated and no human results are claimed.
+A valid claim is that the system has been evaluated against explicit offline catalog proxies and regression checks. A claim that it has proven real-world user satisfaction would require a separate user study or interaction dataset.
 
 ## Known prototype boundaries
 
-- **Feedback:** Like/Dislike/Not interested events are stored for audit, but do not currently update ranking weights or train the recommenders. The local SQLite file may be ephemeral on Streamlit Community Cloud.
-- **Data repair:** Restaurant-name encoding repairs are explicit and auditable. They do not imply that every address, locality, cuisine, or currency text anomaly in the source dataset has been corrected. The field audit found 103 restaurant-name rows with replacement characters, 80 currency rows with replacement characters, and other affected text fields.
-- **Currency semantics:** The raw `Dollar($)` label remains shared across Australia, Canada, Singapore, and the United States; the Philippines country group remains labelled `Botswana Pula(P)`. The currency correction on this branch partitions learned log-cost statistics, frozen ECDFs, and currency-tier percentiles by `Country Code + Currency_Clean`. Monetary budget requests require `country_code`; an optional `budget_currency` must exist in that country. No source labels or exchange rates are fabricated. The prebuilt deployment bundle must be rebuilt under artifact schema 2.2 before deployment. See [DATA_AUDIT_REPORT.md](DATA_AUDIT_REPORT.md).
-- **Brand diversity:** Canonical brand grouping is heuristic because the source has no authoritative brand ID.
-- **Artifacts:** The loader verifies checksums but deserializes trusted Python artifacts. Only load bundles from a trusted source.
-- **Deployment:** CI verifies the code and notebook in GitHub Actions. It does not by itself prove that the public Streamlit deployment is currently healthy; verify the live app separately before submission. The artifact schema change to 2.2 requires rebuilding and deploying the complete six-file bundle before the current hosted app can load the updated code.
+- **Human evaluation:** A consent-aware protocol and blank anonymized response template are provided. No participant study has been conducted and no human-evaluation results are claimed.
+- **Feedback:** Like/Dislike/Not interested events are stored for audit, but do not currently update ranking weights or train the recommenders. Streamlit Community Cloud's local filesystem may reset, so SQLite feedback is not durable hosted storage.
+- **Data repair:** Restaurant-name encoding repairs are explicit and auditable. They do not imply that every address, locality, cuisine, or currency text anomaly has been corrected.
+- **Currency semantics:** Learned log-cost statistics, frozen ECDF distributions, and price-tier calibration are partitioned by `Country Code + Currency_Clean`. Monetary budget requests require an explicit country; an optional currency label must occur in that country. The source's generic `Dollar($)` label remains semantically ambiguous across Australia, Canada, Singapore, and the United States. Country code 162 is mapped to the Philippines in the project map but its source rows say `Botswana Pula(P)`; this source anomaly is preserved rather than guessed or rewritten. No exchange rates are fabricated.
+- **Artifacts:** The repository contains a checksum-verified schema-2.2 deployment bundle. CI rebuilds and verifies the bundle. The loader verifies checksums but deserializes trusted Python artifacts; load only bundles from a trusted source.
+- **Deployment:** CI verifies code, artifacts, and notebook execution, but CI alone does not prove hosted availability. The project owner has manually confirmed the live app loads and has completed the budget smoke test described above.
 
 ## Recommended evaluator walkthrough
 
-1. Open the live Streamlit app and run a cuisine-only query.
+1. Open the [live Streamlit app](https://task002.streamlit.app/) and run a cuisine-only query.
 2. Add a city/country constraint and demonstrate that strict filters are respected.
-3. Run a budget query with an explicit `country_code` and matching optional `budget_currency`, showing that unknown or imputed prices are not silently treated as observed costs. The application rejects a currency label that does not occur in the selected country.
+3. Run a budget query with an explicit country and matching optional currency label. Show that only observed costs within budget are returned by default.
 4. Compare at least two ranking strategies and explain that their ranking objectives differ.
-5. Open the notebook's evaluation section and explain the difference between Protocol A, Protocol B, auxiliary prediction metrics, and actual user satisfaction.
-6. Show the passing CI workflow and the repository tests.
-7. State the feedback and data limitations accurately rather than presenting them as solved production features.
+5. Open the notebook's evaluation section and distinguish Protocol A, Protocol B, auxiliary prediction metrics, and actual user satisfaction.
+6. Show the passing [post-merge CI run #47373559689](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47373559689), repository tests, and schema-2.2 workflow artifacts.
+7. State the feedback, currency-source, and human-evaluation limitations accurately.
 
 ## Reproducibility commands
 
@@ -59,4 +59,4 @@ ruff check restaurant_recommender.py demo_app.py streamlit_app.py feedback_store
 pytest -v --cov=restaurant_recommender --cov=demo_app --cov=feedback_store --cov-report=term-missing --cov-fail-under=80
 ```
 
-For the full benchmark and notebook evidence, follow the commands and environment pins in [README.md](README.md). The committed notebook is the benchmark report source; the artifact metadata describes the separately built deployment bundle.
+For the full benchmark and notebook evidence, follow the commands and environment pins in [README.md](README.md). The committed notebook is the benchmark report source; artifact metadata describes the separately built deployment bundle.

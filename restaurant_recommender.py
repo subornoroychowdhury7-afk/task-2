@@ -3175,7 +3175,8 @@ def _parse_cli_args() -> argparse.Namespace:
     parser.add_argument("--cuisines", type=str, default="Italian, Pizza", help="Comma-separated preferred cuisines")
     parser.add_argument("--price-range", type=int, default=2, help="Preferred price tier (1-4)")
     parser.add_argument("--max-cost", type=float, default=None, help="Optional monetary ceiling for cost for two")
-    parser.add_argument("--budget-currency", type=str, default=None, help="Currency for max-cost (e.g. INR, GBP, USD)")
+    parser.add_argument("--budget-currency", type=str, default=None, help="Source currency label within --country-code")
+    parser.add_argument("--country-code", type=int, default=None, help="Country code required for monetary budget filters")
     parser.add_argument("--allow-estimated-cost", action="store_true", help="Permit imputed-cost rows when filtering max_cost")
     parser.add_argument("--city", type=str, default="New Delhi", help="Preferred city")
     parser.add_argument("--strict-city", action="store_true", help="Require exact city match")
@@ -3232,6 +3233,7 @@ if __name__ == "__main__":
         price_range=args.price_range,
         max_cost=args.max_cost,
         budget_currency=args.budget_currency,
+        country_code=args.country_code,
         allow_estimated_cost=args.allow_estimated_cost,
         city=args.city,
         online_delivery=True if args.online_delivery else None,

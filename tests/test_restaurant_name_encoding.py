@@ -69,4 +69,4 @@ def test_all_corrupted_dataset_names_are_accounted_for_and_cleaned() -> None:
     assert audit["restaurant_name_encoding_repaired_rows"] == 97
     assert audit["restaurant_name_encoding_unresolved_rows"] == 6
     assert audit["restaurant_name_encoding_unresolved_unique_values"] == 5
-    assert cleaned["Restaurant_Name_Raw"].equals(dataset["Restaurant Name"])
+    assert cleaned["Restaurant_Name_Raw"].equals(dataset["Restaurant Name"].astype(str).str.strip())

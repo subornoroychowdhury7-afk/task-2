@@ -838,8 +838,8 @@ def validate_preferences(prefs: UserPreferences) -> None:
             raise ValueError(f"max_cost must be a finite positive number, got {prefs.max_cost}.")
         if prefs.budget_currency is None and prefs.country_code is None:
             raise ValueError(
-                "Monetary max_cost requires budget_currency (e.g., 'INR', 'Pounds(£)', 'USD') "
-                "or country_code because local currency scales vary dramatically across the 12 currencies."
+                "Monetary max_cost requires country_code, optionally with budget_currency; "
+                "a currency label alone cannot identify a unique monetary unit."
             )
     if prefs.budget_currency is not None:
         prefs.budget_currency = resolve_currency_name(prefs.budget_currency)

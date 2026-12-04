@@ -46,3 +46,30 @@ jobs:
           python -m ipykernel install --sys-prefix --name task2-ml --display-name "Python 3 (task2-ml)"
           jupyter nbconvert --to notebook --execute --ExecutePreprocessor.timeout=0 --output /tmp/executed_task2.ipynb Task_2_Restaurant_Recommendation.ipynb
           python -c "import json; nb = json.load(open('/tmp/executed_task2.ipynb')); code = [c for c in nb['cells'] if c['cell_type']=='code']; errs = [o for c in code for o in c.get('outputs', []) if o.get('output_type')=='error']; assert all(c.get('execution_count') is not None for c in code); assert not errs, errs; print(f'Executed {len(code)}/{len(code)} notebook cells with 0 errors')"
+
+      - name: Print reproducible audit and evaluation tables
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          notebook = json.loads(Path('/tmp/executed_task2.ipynb').read_text(encoding='utf-8'))
+          for cell_index in (2, 9):
+              cell = notebook['cells'][cell_index]
+              print(f'\\n===== NOTEBOOK CELL {cell_index} OUTPUT =====', flush=True)
+              for output in cell.get('outputs', []):
+                  if output.get('output_type') == 'stream':
+                      print(''.join(output.get('text', [])), end='', flush=True)
+                  for mime in ('text/plain',):
+                      value = output.get('data', {}).get(mime)
+                      if value:
+                          print(''.join(value) if isinstance(value, list) else value, flush=True)
+          PY
+
+      - name: Upload executed notebook evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: task2-executed-notebook
+          path: /tmp/executed_task2.ipynb
+          if-no-files-found: error
+          retention-days: 30

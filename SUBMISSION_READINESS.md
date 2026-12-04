@@ -29,7 +29,7 @@ Accordingly:
 4. Brand-disjoint evaluation is a cold-start robustness check under the documented heuristic brand grouping. The dataset does not provide an authoritative parent-brand identifier.
 5. Latency figures are environment-specific measurements, not a production service-level guarantee.
 
-A valid claim is that the system has been evaluated against explicit offline catalog proxies and regression checks. A claim that it has proven real-world user satisfaction would require a separate user study or interaction dataset.
+A valid claim is that the system has been evaluated against explicit offline catalog proxies and regression checks. A claim that it has proven real-world user satisfaction would require a separate user study or interaction dataset. The repository now includes a consent-aware, anonymized evaluation protocol and blank response template; no participants have been evaluated and no human results are claimed.
 
 ## Known prototype boundaries
 

@@ -339,9 +339,12 @@ def test_streamlit_app_renders_from_the_verified_bundle(
 
     app.number_input(key="max_cost").set_value(1000)
     app.run()
-    assert any("Choose a currency" in item.value for item in app.info)
+    assert any("Choose a country" in item.value for item in app.info)
     assert app.button(key="find_restaurants").disabled
 
+    app.selectbox(key="country_code").set_value(1)
+    app.run()
+    assert any("Choose the source currency" in item.value for item in app.info)
     app.selectbox(key="budget_currency").set_value("Indian Rupees(Rs.)")
     app.run()
     assert not app.button(key="find_restaurants").disabled

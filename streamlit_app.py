@@ -19,6 +19,7 @@ from restaurant_recommender import (  # noqa: E402
     COUNTRY_CODE_MAP,
     RANKING_STRATEGIES,
     RestaurantRecommenderSystem,
+    UserPreferences,
 )
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -104,47 +105,170 @@ def _cuisine_tags(value: Any) -> set[str]:
     return {str(item).strip().casefold() for item in pieces if str(item).strip()}
 
 
-def build_recommendation_explanations(
-    row: Mapping[str, Any], payload: Mapping[str, Any]
-) -> list[str]:
-    """Describe only visible catalog matches and the selected strategy's returned score."""
-    explanations: list[str] = []
-    requested_cuisines = payload.get("cuisines") or []
-    if requested_cuisines:
-        matched = sorted(
-            (str(tag).strip() for tag in requested_cuisines if str(tag).strip()),
-            key=str.casefold,
+def _requested_cuisines(value: Any) -> list[str]:
+    if isinstance(value, str):
+        values = [value]
+    elif isinstance(value, (list, tuple, set)):
+        values = list(value)
+    else:
+        values = []
+    return [str(item).strip() for item in values if str(item).strip()]
+
+
+def _display_price(row: Mapping[str, Any]) -> float | str:
+    cost_source = str(row.get("Cost_Source") or "")
+    cost_was_zero = row.get("Cost_Was_Zero") == 1
+    value = row.get("Cost_Imputed") if cost_was_zero or cost_source == "Imputed Estimate" else row.get(
+        "Average Cost for two"
+    )
+    if value is None or pd.isna(value):
+        return "Estimate unavailable" if cost_was_zero or cost_source == "Imputed Estimate" else "Unavailable"
+    try:
+        numeric_value = float(value)
+    except (TypeError, ValueError):
+        return "Unavailable"
+    if not numeric_value > 0:
+        return "Estimate unavailable" if cost_was_zero or cost_source == "Imputed Estimate" else "Unavailable"
+    return numeric_value
+
+
+def _display_rating(row: Mapping[str, Any]) -> float | str:
+    if str(row.get("Rating text") or "").strip().casefold() == "not rated":
+        return "Not rated"
+    value = row.get("Aggregate rating")
+    if value is None or pd.isna(value):
+        return "Not rated"
+    try:
+        rating = float(value)
+    except (TypeError, ValueError):
+        return "Not rated"
+    return rating if rating > 0 else "Not rated"
+
+
+def prepare_recommendation_table(recommendations: list[Mapping[str, Any]]) -> pd.DataFrame:
+    """Build friendly UI labels while keeping raw API field names unchanged."""
+    results = pd.DataFrame(recommendations)
+    if results.empty:
+        return pd.DataFrame(
+            columns=[
+                "Rank",
+                "Restaurant Name",
+                "Cuisines",
+                "City",
+                "Price for two",
+                "Currency",
+                "Price Data Source",
+                "Rating",
+                "Ranking Score",
+            ]
         )
-        matched = [tag for tag in matched if tag.casefold() in _cuisine_tags(row.get("Cuisines"))]
-        if matched:
-            explanations.append(f"Cuisine match: {', '.join(matched)}.")
+    results["Price for two"] = results.apply(_display_price, axis=1)
+    results["Rating"] = results.apply(_display_rating, axis=1)
+    results = results.rename(
+        columns={
+            "Cost_Source": "Price Data Source",
+            "Match_Score": "Ranking Score",
+        }
+    )
+    columns = [
+        "Rank",
+        "Restaurant Name",
+        "Cuisines",
+        "City",
+        "Price for two",
+        "Currency",
+        "Price Data Source",
+        "Rating",
+        "Ranking Score",
+    ]
+    return results[columns]
+
+
+def _preferences_from_payload(payload: Mapping[str, Any]) -> UserPreferences:
+    """Reconstruct the validated scoring preferences used by the shared API path."""
+    return UserPreferences(
+        cuisines=payload.get("cuisines"),
+        price_range=payload.get("price_range"),
+        max_cost=payload.get("max_cost"),
+        budget_currency=payload.get("budget_currency"),
+        allow_estimated_cost=payload.get("allow_estimated_cost", False),
+        city=payload.get("city"),
+        country_code=payload.get("country_code"),
+        online_delivery=payload.get("online_delivery"),
+        table_booking=payload.get("table_booking"),
+        min_rating=payload.get("min_rating", 0.0),
+        strict_city=payload.get("strict_city", False),
+        strict_country=payload.get("strict_country", False),
+        strict_services=payload.get("strict_services", False),
+        diverse_brands=payload.get("diverse_brands", True),
+    )
+
+
+def build_recommendation_explanations(
+    row: Mapping[str, Any],
+    payload: Mapping[str, Any],
+    score_components: Mapping[str, float] | None = None,
+) -> list[str]:
+    """Separate exact score contributions from factual catalog matches."""
+    explanations: list[str] = []
+    score = row.get("Match_Score")
+    if score_components:
+        contributions = [
+            f"{name}: {float(value):.6f}"
+            for name, value in score_components.items()
+            if abs(float(value)) >= 0.000001
+        ]
+        if contributions:
+            explanations.append(
+                "Score contributions (rounded to six decimals; total approximately Ranking Score "
+                f"{float(score):.4f}): "
+                + "; ".join(contributions)
+                + "."
+            )
         else:
-            explanations.append("Cuisine match: no exact requested cuisine tag is listed for this restaurant.")
+            explanations.append(
+                f"All score contributions are zero; Ranking Score is {float(score):.4f}."
+            )
+
+    catalog_matches: list[str] = []
+    requested_cuisines = _requested_cuisines(payload.get("cuisines"))
+    if requested_cuisines:
+        available_cuisines = _cuisine_tags(row.get("Cuisines"))
+        matched = [tag for tag in requested_cuisines if tag.casefold() in available_cuisines]
+        if matched:
+            catalog_matches.append(f"Cuisine tag(s) listed: {', '.join(matched)}")
+        else:
+            catalog_matches.append("no exact requested cuisine tag is listed")
 
     requested_tier = payload.get("price_range")
     if requested_tier is not None:
         actual_tier = row.get("Price range")
-        if actual_tier is not None and int(actual_tier) == int(requested_tier):
-            explanations.append(f"Price preference: tier {int(actual_tier)} matches the requested tier.")
+        tier_values = requested_tier if isinstance(requested_tier, (list, tuple, set)) else [requested_tier]
+        try:
+            tier_match = actual_tier is not None and int(actual_tier) in {int(item) for item in tier_values}
+        except (TypeError, ValueError):
+            tier_match = False
+        if tier_match:
+            catalog_matches.append(f"price tier {int(actual_tier)} matches the requested tier")
         else:
-            explanations.append(f"Price preference: requested tier {requested_tier}; catalog tier is {actual_tier}.")
+            catalog_matches.append(f"catalog price tier is {actual_tier}; requested {requested_tier}")
 
     requested_city = payload.get("city")
     if requested_city:
         actual_city = str(row.get("City") or "Unknown")
         if actual_city.casefold() == str(requested_city).casefold():
-            explanations.append(f"Location: exact city match ({actual_city}).")
+            catalog_matches.append(f"exact city match: {actual_city}")
         else:
-            explanations.append(f"Location: requested {requested_city}; catalog city is {actual_city}.")
+            catalog_matches.append(f"catalog city is {actual_city}; requested {requested_city}")
 
     requested_country = payload.get("country_code")
     if requested_country is not None:
         expected_country = COUNTRY_CODE_MAP.get(int(requested_country), str(requested_country))
         actual_country = str(row.get("Country_Name") or "Unknown")
         if actual_country.casefold() == str(expected_country).casefold():
-            explanations.append(f"Country: exact match ({actual_country}).")
+            catalog_matches.append(f"country match: {actual_country}")
         else:
-            explanations.append(f"Country: requested {expected_country}; catalog country is {actual_country}.")
+            catalog_matches.append(f"catalog country is {actual_country}; requested {expected_country}")
 
     for field, label in (
         ("online_delivery", "Online delivery"),
@@ -158,22 +282,24 @@ def build_recommendation_explanations(
         actual = True if normalized_value == "yes" else False if normalized_value == "no" else None
         expected_text = "Yes" if requested else "No"
         match_text = "unknown" if actual is None else "match" if actual is requested else "does not match"
-        explanations.append(f"{label}: requested {expected_text}; catalog says {actual_text} ({match_text}).")
+        catalog_matches.append(f"{label}: requested {expected_text}; catalog says {actual_text} ({match_text})")
 
     budget = payload.get("max_cost")
     currency = payload.get("budget_currency")
     if budget is not None and currency:
-        cost = row.get("Average Cost for two")
+        cost = _display_price(row)
         cost_source = str(row.get("Cost_Source") or "Unknown")
-        explanations.append(
-            f"Budget: {cost} {row.get('Currency') or currency} for two ({cost_source}); "
-            f"requested maximum {budget} {currency}."
+        catalog_matches.append(
+            f"budget eligibility: {cost} {row.get('Currency') or currency} for two "
+            f"({cost_source}); maximum {budget} {currency}"
         )
 
-    score = row.get("Match_Score")
-    strategy = str(payload.get("model", "sklearn"))
-    strategy_name = next((name for name, key in MODEL_LABELS.items() if key == strategy), strategy)
-    if score is not None:
+    if catalog_matches:
+        explanations.append("Catalog matches and filter facts: " + "; ".join(catalog_matches) + ".")
+
+    if score is not None and not score_components:
+        strategy = str(payload.get("model", "sklearn"))
+        strategy_name = next((name for name, key in MODEL_LABELS.items() if key == strategy), strategy)
         explanations.append(f"Ranking score: {score} from {strategy_name}; scores are strategy-specific.")
     return explanations
 
@@ -218,6 +344,7 @@ def main() -> None:
         "Choose cuisine, price, location, and service preferences. Strict filters return no rows "
         "when the catalog has no exact match."
     )
+    st.info("Prices are displayed in each restaurant's local currency and are not directly comparable.")
     first, second, third = st.columns(3)
     with first:
         cuisine_choices = st.multiselect("Cuisines", options=_catalog_cuisines(system))
@@ -267,14 +394,35 @@ def main() -> None:
         delivery_label = st.selectbox("Online delivery", options=list(TRI_STATE_PREFERENCES))
         booking_label = st.selectbox("Table booking", options=list(TRI_STATE_PREFERENCES))
         diverse_brands = st.checkbox("Prefer distinct restaurant brands", value=True)
-        model_label = st.selectbox("Recommendation strategy", options=list(MODEL_LABELS))
+        model_label = st.selectbox(
+            "Recommendation strategy", options=list(MODEL_LABELS), key="model_label"
+        )
         st.caption(f"Strategy: `{RANKING_STRATEGIES[MODEL_LABELS[model_label]]}`")
+
+    has_budget = max_cost_input > 0
+    if not cuisine_choices and country_code is None and city is None and not has_budget:
+        st.info(
+            "Without a cuisine, location, or budget preference, results are a broad catalog "
+            "ranking, not personalized recommendations. Any selected price tier or service "
+            "filters still apply."
+        )
 
     budget_ready = max_cost_input <= 0 or bool(budget_currency)
     if not budget_ready:
         st.info("Choose a currency to use the maximum budget.")
+    simple_tfidf_ready = MODEL_LABELS[model_label] != "simple_tfidf" or bool(cuisine_choices)
+    if not simple_tfidf_ready:
+        st.warning(
+            "Simple cuisine TF-IDF needs at least one selected cuisine. Without one, every "
+            "restaurant receives zero cuisine similarity. Select a cuisine or choose another strategy."
+        )
 
-    if st.button("Find restaurants", type="primary", key="find_restaurants", disabled=not budget_ready):
+    if st.button(
+        "Find restaurants",
+        type="primary",
+        key="find_restaurants",
+        disabled=not budget_ready or not simple_tfidf_ready,
+    ):
         st.session_state.pop("last_query", None)
         payload = build_recommendation_payload(
             cuisines=cuisine_choices,
@@ -304,38 +452,40 @@ def main() -> None:
             if response.get("meta"):
                 st.caption(str(response["meta"]))
         else:
+            recommendations = response["recommendations"]
+            prefs = _preferences_from_payload(payload)
+            score_components = system.score_components_for_restaurants(
+                prefs,
+                payload["model"],
+                [int(item["Restaurant ID"]) for item in recommendations],
+            )
+            for recommendation, components in zip(recommendations, score_components, strict=True):
+                recommendation["_score_components"] = components
             st.session_state["last_query"] = {
                 "query_id": str(uuid4()),
                 "payload": payload,
-                "recommendations": response["recommendations"],
+                "recommendations": recommendations,
             }
 
     last_query = st.session_state.get("last_query")
     if last_query:
-        results = pd.DataFrame(last_query["recommendations"])
-        display_columns = [
-            "Rank",
-            "Restaurant Name",
-            "Cuisines",
-            "City",
-            "Average Cost for two",
-            "Currency",
-            "Cost_Source",
-            "Aggregate rating",
-            "Match_Score",
-        ]
-        st.dataframe(results[display_columns], hide_index=True, width="stretch")
+        st.dataframe(
+            prepare_recommendation_table(last_query["recommendations"]),
+            hide_index=True,
+            width="stretch",
+        )
         st.caption(
-            "Cost_Source labels observed prices versus imputed estimates. Match_Score is the "
-            "selected strategy's ranking score; scores from different strategies are not "
-            "directly comparable."
+            "Price Data Source identifies observed prices versus estimates. Ranking Score is "
+            "strategy-specific; scores from different strategies are not directly comparable."
         )
 
         with st.expander("Why these restaurants were recommended"):
             for recommendation in last_query["recommendations"]:
                 st.text(f"Recommendation {recommendation['Rank']}: {recommendation['Restaurant Name']}")
                 for explanation in build_recommendation_explanations(
-                    recommendation, last_query["payload"]
+                    recommendation,
+                    last_query["payload"],
+                    recommendation.get("_score_components"),
                 ):
                     st.text(f"• {explanation}")
 

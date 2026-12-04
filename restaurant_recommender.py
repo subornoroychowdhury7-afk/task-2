@@ -1566,6 +1566,174 @@ class RestaurantRecommenderSystem:
             f"Unknown model '{model_key}'. Choose: popularity, simple_tfidf, sklearn, pytorch, keras."
         )
 
+    def score_components_for_restaurants(
+        self,
+        prefs: UserPreferences,
+        model: str,
+        restaurant_ids: list[int],
+    ) -> list[dict[str, float]]:
+        """Return weighted score terms for selected catalog rows using the active model formula."""
+        assert self.df is not None and self.X_all is not None
+        validate_preferences(prefs)
+        model_key = model.lower().strip()
+        index_by_id = {
+            int(restaurant_id): index
+            for index, restaurant_id in enumerate(self.df["Restaurant ID"].to_numpy())
+        }
+        try:
+            indices = np.asarray([index_by_id[int(restaurant_id)] for restaurant_id in restaurant_ids])
+        except KeyError as exc:
+            raise ValueError(f"Unknown restaurant ID in score explanation: {exc.args[0]}.") from exc
+
+        if model_key == "popularity":
+            quality = self.df["Quality_Score"].to_numpy(dtype=np.float32)[indices]
+            return [{"Bayesian quality/popularity score": float(value)} for value in quality]
+
+        if model_key == "simple_tfidf":
+            cuisine_score = self._simple_tfidf_scores(prefs)[indices]
+            return [{"Cuisine TF-IDF cosine": float(value)} for value in cuisine_score]
+
+        if model_key == "sklearn":
+            query, active = self.feature_space.encode_query(prefs)
+            slices = self.feature_space.slices_
+            weights = prefs.weights
+            raw_components: list[tuple[str, np.ndarray, float]] = []
+
+            if active["cuisine"]:
+                cuisine_slice = slice(slices["cuisine_exact"].start, slices["cuisine_word"].stop)
+                cuisine_similarity = _row_cosine_block(query[cuisine_slice], self.X_all[indices, cuisine_slice])
+                raw_components.append(
+                    ("Cuisine similarity", cuisine_similarity, float(weights.get("cuisine", 0.40)))
+                )
+
+            target_price, target_percentile = self.feature_space.resolve_price_targets(prefs)
+            if target_price is not None and target_percentile is not None:
+                tier_difference = np.abs(
+                    self.df.iloc[indices]["Price range"].to_numpy(dtype=np.float32) - float(target_price)
+                )
+                tier_similarity = np.clip(1.0 - tier_difference / 3.0, 0.0, 1.0)
+                percentile_difference = np.abs(
+                    self.df.iloc[indices]["Cost_Percentile"].to_numpy(dtype=np.float32)
+                    - float(target_percentile)
+                )
+                percentile_similarity = np.clip(1.0 - percentile_difference, 0.0, 1.0)
+                price_similarity = 0.65 * tier_similarity + 0.35 * percentile_similarity
+                raw_components.append(
+                    ("Price compatibility", price_similarity, float(weights.get("price", 0.18)))
+                )
+
+            table_booking = _normalize_bool_pref(prefs.table_booking, "table_booking")
+            online_delivery = _normalize_bool_pref(prefs.online_delivery, "online_delivery")
+            if table_booking is not None or online_delivery is not None:
+                service_scores = []
+                if table_booking is not None:
+                    service_scores.append(
+                        (self.df.iloc[indices]["Table_Booking_Bin"].to_numpy(dtype=np.float32) == table_booking)
+                        .astype(np.float32)
+                    )
+                if online_delivery is not None:
+                    service_scores.append(
+                        (self.df.iloc[indices]["Online_Delivery_Bin"].to_numpy(dtype=np.float32) == online_delivery)
+                        .astype(np.float32)
+                    )
+                service_similarity = np.mean(service_scores, axis=0)
+                raw_components.append(
+                    ("Service alignment", service_similarity, float(weights.get("service", 0.12)))
+                )
+
+            if prefs.city or prefs.country_code is not None:
+                location_scores = np.zeros(len(self.df), dtype=np.float32)
+                if prefs.country_code is not None:
+                    location_scores = np.where(
+                        self.df["Country Code"].to_numpy() == int(prefs.country_code), 0.4, 0.0
+                    ).astype(np.float32)
+                if prefs.city:
+                    city_match_all = (
+                        self.df["City_Clean"].str.lower() == prefs.city.strip().lower()
+                    ).to_numpy()
+                    if city_match_all.any():
+                        inferred_country = int(
+                            self.df.loc[city_match_all, "Country Code"].mode().iloc[0]
+                        )
+                        location_scores = np.where(
+                            self.df["Country Code"].to_numpy() == inferred_country,
+                            0.4,
+                            location_scores,
+                        ).astype(np.float32)
+                    location_scores = np.where(city_match_all, 1.0, location_scores).astype(np.float32)
+                raw_components.append(
+                    ("Location alignment", location_scores[indices], float(weights.get("location", 0.12)))
+                )
+
+            quality = self.df["Quality_Score"].to_numpy(dtype=np.float32)[indices]
+            raw_components.append(("Quality prior", quality, float(weights.get("quality", 0.18))))
+            active_weight_sum = sum(weight for _, _, weight in raw_components)
+            return [
+                {
+                    name: float(weight * values[row_position] / max(active_weight_sum, 1e-8))
+                    for name, values, weight in raw_components
+                }
+                for row_position in range(len(indices))
+            ]
+
+        query, _ = self.feature_space.encode_query(prefs)
+        if model_key == "pytorch":
+            import torch
+
+            assert self.Z_torch is not None
+            torch_model = self.neural_artifacts["torch_model"]
+            torch_model.eval()
+            with torch.no_grad():
+                query_embedding = torch_model.encode(torch.from_numpy(query).unsqueeze(0)).squeeze(0).numpy()
+            latent_similarity = np.clip((self.Z_torch[indices] @ query_embedding + 1.0) / 2.0, 0.0, 1.0)
+            quality = self.df["Quality_Score"].to_numpy(dtype=np.float32)[indices]
+            return [
+                {
+                    "Latent similarity (85%)": float(0.85 * latent_similarity[position]),
+                    "Quality prior (15%)": float(0.15 * quality[position]),
+                }
+                for position in range(len(indices))
+            ]
+
+        if model_key == "keras":
+            assert (
+                self.Z_keras is not None
+                and self.keras_pred_quality is not None
+                and self.keras_pred_price is not None
+            )
+            keras_embedder = self.neural_artifacts["keras_embedder"]
+            query_embedding = keras_embedder.predict(query.reshape(1, -1), verbose=0)[0]
+            latent_similarity = np.clip((self.Z_keras[indices] @ query_embedding + 1.0) / 2.0, 0.0, 1.0)
+            quality_prediction = self.keras_pred_quality[indices]
+            quality = self.df["Quality_Score"].to_numpy(dtype=np.float32)[indices]
+            target_price, _ = self.feature_space.resolve_price_targets(prefs)
+            if target_price is not None:
+                normalized_target = float(np.clip((target_price - 1.0) / 3.0, 0.0, 1.0))
+                price_alignment = np.clip(
+                    1.0 - np.abs(self.keras_pred_price[indices] - normalized_target), 0.0, 1.0
+                )
+                return [
+                    {
+                        "Latent similarity (70%)": float(0.70 * latent_similarity[position]),
+                        "Price-head compatibility (12%)": float(0.12 * price_alignment[position]),
+                        "Auxiliary quality prediction (9%)": float(0.09 * quality_prediction[position]),
+                        "Quality prior (9%)": float(0.09 * quality[position]),
+                    }
+                    for position in range(len(indices))
+                ]
+            return [
+                {
+                    "Latent similarity (80%)": float(0.80 * latent_similarity[position]),
+                    "Auxiliary quality prediction (10%)": float(0.10 * quality_prediction[position]),
+                    "Quality prior (10%)": float(0.10 * quality[position]),
+                }
+                for position in range(len(indices))
+            ]
+
+        raise ValueError(
+            f"Unknown model '{model_key}'. Choose: popularity, simple_tfidf, sklearn, pytorch, keras."
+        )
+
     def _select_top_indices(
         self,
         ordered_candidates: np.ndarray,

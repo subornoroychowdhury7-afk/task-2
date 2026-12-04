@@ -49,6 +49,7 @@ from restaurant_recommender import (
 from streamlit_app import (
     build_recommendation_explanations,
     build_recommendation_payload,
+    prepare_recommendation_table,
     resolve_artifact_dir,
     run_recommendation_query,
 )
@@ -110,6 +111,36 @@ def test_streamlit_query_path_handles_three_preference_combinations(
         assert all("Match_Score" in row and "Currency" in row for row in response["recommendations"])
 
 
+@pytest.mark.parametrize("model_name", ["popularity", "simple_tfidf", "sklearn", "pytorch", "keras"])
+def test_score_explanation_components_sum_to_actual_ranking_score(
+    fitted_system: RestaurantRecommenderSystem, model_name: str
+) -> None:
+    assert fitted_system.df is not None
+    new_delhi = fitted_system.df.loc[fitted_system.df["City_Clean"].eq("New Delhi")].iloc[0]
+    prefs = UserPreferences(
+        cuisines=["Italian", "Pizza"],
+        price_range=2,
+        city="New Delhi",
+        country_code=int(new_delhi["Country Code"]),
+        online_delivery=True,
+        table_booking=False,
+        diverse_brands=False,
+    )
+
+    recommendations = fitted_system.recommend(prefs, top_k=5, model=model_name)
+    components = fitted_system.score_components_for_restaurants(
+        prefs,
+        model_name,
+        [int(value) for value in recommendations["Restaurant ID"]],
+    )
+
+    assert len(components) == len(recommendations) > 0
+    for (_, recommendation), contribution_map in zip(recommendations.iterrows(), components, strict=True):
+        assert sum(contribution_map.values()) == pytest.approx(
+            float(recommendation["Match_Score"]), abs=0.0001
+        )
+
+
 def test_recommendation_explanations_only_report_returned_matches() -> None:
     row = {
         "Restaurant Name": "Example",
@@ -136,21 +167,93 @@ def test_recommendation_explanations_only_report_returned_matches() -> None:
         model="sklearn",
     )
 
-    explanations = build_recommendation_explanations(row, payload)
+    explanations = build_recommendation_explanations(
+        row,
+        payload,
+        {"Cuisine similarity": 0.8123, "Quality prior": 0.1},
+    )
 
-    assert any("Cuisine match: Italian" in item for item in explanations)
-    assert any("Price preference: tier 2 matches" in item for item in explanations)
-    assert any("exact city match (New Delhi)" in item for item in explanations)
+    assert any("Score contributions (rounded to six decimals" in item for item in explanations)
+    assert any("Cuisine similarity: 0.812300" in item for item in explanations)
+    assert any("Cuisine tag(s) listed: Italian" in item for item in explanations)
+    assert any("price tier 2 matches the requested tier" in item for item in explanations)
+    assert any("exact city match: New Delhi" in item for item in explanations)
     assert any("Online delivery: requested Yes; catalog says Yes (match)" in item for item in explanations)
     assert any("Table booking: requested No; catalog says No (match)" in item for item in explanations)
     assert any("Observed" in item and "1000" in item for item in explanations)
-    assert any("0.9123 from Scikit-Learn weighted cosine" in item for item in explanations)
 
     unknown_service = dict(row)
     unknown_service["Has Online delivery"] = "Unknown"
     unknown_service_payload = build_recommendation_payload(online_delivery=False)
     unknown_explanations = build_recommendation_explanations(unknown_service, unknown_service_payload)
     assert any("catalog says Unknown (unknown)" in item for item in unknown_explanations)
+
+
+def test_streamlit_table_uses_friendly_headers_and_marks_unknown_values() -> None:
+    recommendations = [
+        {
+            "Rank": 1,
+            "Restaurant Name": "Observed",
+            "Cuisines": "Italian",
+            "City": "Rome",
+            "Average Cost for two": 900,
+            "Cost_Imputed": 900,
+            "Cost_Was_Zero": 0,
+            "Currency": "Euro",
+            "Cost_Source": "Observed",
+            "Aggregate rating": 4.2,
+            "Rating text": "Very Good",
+            "Match_Score": 0.9234,
+        },
+        {
+            "Rank": 2,
+            "Restaurant Name": "Estimated and unrated",
+            "Cuisines": "Italian",
+            "City": "Rome",
+            "Average Cost for two": 0,
+            "Cost_Imputed": 750,
+            "Cost_Was_Zero": 1,
+            "Currency": "Euro",
+            "Cost_Source": "Imputed Estimate",
+            "Aggregate rating": 0,
+            "Rating text": "Not rated",
+            "Match_Score": 0.8123,
+        },
+        {
+            "Rank": 3,
+            "Restaurant Name": "No estimate",
+            "Cuisines": "Italian",
+            "City": "Rome",
+            "Average Cost for two": 0,
+            "Cost_Imputed": 0,
+            "Cost_Was_Zero": 1,
+            "Currency": "Euro",
+            "Cost_Source": "Imputed Estimate",
+            "Aggregate rating": 0,
+            "Rating text": "Not rated",
+            "Match_Score": 0.7001,
+        },
+    ]
+
+    table = prepare_recommendation_table(recommendations)
+
+    assert list(table.columns) == [
+        "Rank",
+        "Restaurant Name",
+        "Cuisines",
+        "City",
+        "Price for two",
+        "Currency",
+        "Price Data Source",
+        "Rating",
+        "Ranking Score",
+    ]
+    assert table.loc[0, "Price for two"] == 900
+    assert table.loc[1, "Price for two"] == 750
+    assert table.loc[1, "Price Data Source"] == "Imputed Estimate"
+    assert table.loc[1, "Rating"] == "Not rated"
+    assert table.loc[2, "Price for two"] == "Estimate unavailable"
+    assert "Cost_Source" not in table.columns and "Match_Score" not in table.columns
 
 
 def test_feedback_store_records_and_updates_only_allowed_fields(tmp_path: Path) -> None:
@@ -222,10 +325,19 @@ def test_streamlit_app_renders_from_the_verified_bundle(
     assert not app.exception
     assert app.title[0].value == "Restaurant Recommendation Prototype"
     assert [button.label for button in app.button] == ["Find restaurants"]
+    assert any("local currency and are not directly comparable" in item.value for item in app.info)
+    assert any("broad catalog ranking" in item.value for item in app.info)
+
+    app.selectbox(key="model_label").set_value("Simple cuisine TF-IDF baseline")
+    app.run()
+    assert any("needs at least one selected cuisine" in item.value for item in app.warning)
+    assert app.button(key="find_restaurants").disabled
+    app.selectbox(key="model_label").set_value("Scikit-Learn weighted cosine")
+    app.run()
 
     app.number_input(key="max_cost").set_value(1000)
     app.run()
-    assert "Choose a currency" in app.info[0].value
+    assert any("Choose a currency" in item.value for item in app.info)
     assert app.button(key="find_restaurants").disabled
 
     app.selectbox(key="budget_currency").set_value("Indian Rupees(Rs.)")
@@ -635,6 +747,12 @@ def test_api_validation_security_and_xss_safe_dom(
     )
     assert code_ok == 200
     assert len(body_ok["recommendations"]) == 3
+
+    code_tfidf_empty, body_tfidf_empty = handle_recommend_payload(
+        fitted_system, {"model": "simple_tfidf"}
+    )
+    assert code_tfidf_empty == 400
+    assert "requires at least one cuisine preference" in body_tfidf_empty["error"]
 
     code_sim, body_sim = handle_similar_payload(
         fitted_system,

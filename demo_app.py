@@ -352,6 +352,19 @@ def handle_recommend_payload(
         model = payload.get("model", "sklearn")
         if not isinstance(model, str):
             raise ValueError("Field 'model' must be a string.")
+        if model.strip().lower() == "simple_tfidf":
+            cuisine_values = prefs.cuisines
+            has_cuisine = (
+                bool(cuisine_values.strip())
+                if isinstance(cuisine_values, str)
+                else bool(cuisine_values)
+                and any(str(cuisine).strip() for cuisine in cuisine_values)
+            )
+            if not has_cuisine:
+                raise ValueError(
+                    "The Simple cuisine TF-IDF strategy requires at least one cuisine preference. "
+                    "Select a cuisine or choose another strategy."
+                )
         relax = _parse_strict_bool(payload.get("relax_on_empty", _MISSING), "relax_on_empty", False)
         df_recs = system.recommend(prefs, top_k=top_k, model=model, relax_on_empty=relax)
         return 200, {

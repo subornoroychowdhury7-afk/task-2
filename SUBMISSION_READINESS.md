@@ -13,7 +13,7 @@ This document helps an evaluator distinguish verified engineering evidence from 
 - Preprocessing, model evaluation, API behavior, feedback persistence, and Streamlit request paths have automated tests.
 - The last verified main-branch CI run before the current evaluation-methodology PR passed Ruff, dataset SHA-256 verification, pytest with the 80% coverage gate, and full notebook execution. The current PR must pass its own CI before this correction is treated as verified.
 - That test run reported 40 passing cases and 88.94% combined coverage.
-- The notebook reports held-out catalog retrieval experiments with balanced cuisine-cue selection and Canonical_Brand-clustered confidence intervals, a brand-disjoint split, multi-seed stability, and warmed inference latency.
+- The notebook source includes field-level missing/blank/cardinality/numeric-domain/sentinel/encoding audits, per-model weakest-persona diagnostics, balanced-cue held-out retrieval with Canonical_Brand-clustered confidence intervals, brand-disjoint evaluation, multi-seed stability, and warmed inference latency. Re-execute it to refresh the displayed metrics.
 
 See the [last successful main-branch CI run before this correction](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47335779014). Check the current PR's Actions run for validation of the new changes.
 

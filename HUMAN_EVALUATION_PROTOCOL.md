@@ -51,7 +51,7 @@ Do not treat a small convenience sample as representative of all diners. Do not 
 
 ## Data handling
 
-Use the blank human-evaluation CSV template as a response template. Store only random participant codes and study response fields. Keep the raw file private; publish only aggregated, de-identified results. Record the number of consenting participants and the evaluation date range in the final report.
+Use the blank human-evaluation CSV template as a response template. Store only random participant codes and study response fields. Enter the pairwise list preference once per participant/task/strategy-pair (for example, on the first row) and leave it blank on the remaining restaurant-rating rows to avoid double-counting. Keep the raw file private; publish only aggregated, de-identified results. Record the number of consenting participants and the evaluation date range in the final report.
 
 ## Reporting language
 

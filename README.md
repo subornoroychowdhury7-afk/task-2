@@ -47,10 +47,10 @@ pip install -r requirements-dev.txt
 ### 2. Run Quality Gates & Benchmarks
 ```powershell
 # Static linting
-ruff check restaurant_recommender.py demo_app.py streamlit_app.py scripts tests
+ruff check restaurant_recommender.py demo_app.py streamlit_app.py feedback_store.py scripts tests
 
 # Full verification & coverage suite
-pytest -v --cov=restaurant_recommender --cov=demo_app --cov-report=term-missing
+pytest -v --cov=restaurant_recommender --cov=demo_app --cov=feedback_store --cov-report=term-missing
 
 # Full benchmark (Protocol A, country Protocol B w/ brand-clustered 95% CIs, partial-query profiles, brand split, seeds, latency, prior sweep) & save verified v2.1 bundle
 python restaurant_recommender.py --epochs 20 --benchmark --save-dir artifacts
@@ -61,7 +61,9 @@ The repository includes a previously trained, checksum-verified bundle in `artif
 ```powershell
 streamlit run streamlit_app.py
 ```
-The UI offers cuisine and price-tier preferences, currency-aware strict budgets, city/country and service filters, five ranking strategies, and ranked restaurant details. Unknown original costs are excluded from budget-qualified results unless estimated prices are explicitly enabled. Results are catalog-based rankings, not evidence of user satisfaction.
+The UI offers cuisine and price-tier preferences, currency-aware strict budgets, city/country and service filters, five ranking strategies, ranked restaurant details, and explanations tied to visible catalog matches and the selected strategy's returned score. Unknown original costs are excluded from budget-qualified results unless estimated prices are explicitly enabled. Results are catalog-based rankings, not evidence of user satisfaction.
+
+The UI also accepts optional `Like`, `Dislike`, or `Not interested` feedback for a restaurant in the current query. It stores only the generated query ID, restaurant ID, selected strategy, rank, feedback value, and UTC timestamp in SQLite. It does not collect a name, email, or account ID, and feedback does not affect rankings or model training. By default the database is `feedback.sqlite3` in the repository directory; set `RESTAURANT_RECOMMENDER_FEEDBACK_DB` to choose another path. Streamlit Community Cloud's local filesystem can reset on restart, so this prototype's local SQLite file is not durable hosted storage. Use a persistent database service before relying on feedback collection over time. These records are user-submitted signals, not verified satisfaction labels.
 
 To rebuild the bundle after changing the model or dataset, run this once during preparation, then commit or deploy all six verified artifact files with `metadata.json`:
 ```powershell

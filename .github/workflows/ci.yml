@@ -29,7 +29,7 @@ jobs:
 
       - name: Run Ruff static analysis
         run: |
-          ruff check restaurant_recommender.py demo_app.py streamlit_app.py scripts tests
+          ruff check restaurant_recommender.py demo_app.py streamlit_app.py feedback_store.py scripts tests
 
       - name: Verify dataset SHA-256 checksum
         run: |
@@ -37,7 +37,7 @@ jobs:
 
       - name: Run pytest suite with coverage gate
         run: |
-          pytest -v --cov=restaurant_recommender --cov=demo_app --cov-report=term-missing --cov-fail-under=80
+          pytest -v --cov=restaurant_recommender --cov=demo_app --cov=feedback_store --cov-report=term-missing --cov-fail-under=80
 
       - name: Execute Jupyter notebook end-to-end and verify zero errors
         run: |

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import socket
+import sqlite3
 import sys
 import threading
 import urllib.error
@@ -25,6 +26,7 @@ from demo_app import (
     handle_similar_payload,
     make_handler,
 )
+from feedback_store import save_feedback
 from restaurant_recommender import (
     ARTIFACT_SCHEMA_VERSION,
     DATASET_SHA256,
@@ -44,7 +46,12 @@ from restaurant_recommender import (
     prior_strength_sensitivity,
     resolve_dataset_path,
 )
-from streamlit_app import build_recommendation_payload, resolve_artifact_dir, run_recommendation_query
+from streamlit_app import (
+    build_recommendation_explanations,
+    build_recommendation_payload,
+    resolve_artifact_dir,
+    run_recommendation_query,
+)
 
 
 @pytest.fixture(scope="module")
@@ -103,7 +110,109 @@ def test_streamlit_query_path_handles_three_preference_combinations(
         assert all("Match_Score" in row and "Currency" in row for row in response["recommendations"])
 
 
-def test_streamlit_app_renders_from_the_verified_bundle() -> None:
+def test_recommendation_explanations_only_report_returned_matches() -> None:
+    row = {
+        "Restaurant Name": "Example",
+        "Cuisines": "Italian, Pizza",
+        "Price range": 2,
+        "City": "New Delhi",
+        "Country_Name": "India",
+        "Has Online delivery": "Yes",
+        "Has Table booking": "No",
+        "Average Cost for two": 900,
+        "Currency": "Indian Rupees(Rs.)",
+        "Cost_Source": "Observed",
+        "Match_Score": 0.9123,
+    }
+    payload = build_recommendation_payload(
+        cuisines=["Italian"],
+        price_tier=2,
+        max_cost=1000,
+        budget_currency="Indian Rupees(Rs.)",
+        city="New Delhi",
+        country_code=1,
+        online_delivery=True,
+        table_booking=False,
+        model="sklearn",
+    )
+
+    explanations = build_recommendation_explanations(row, payload)
+
+    assert any("Cuisine match: Italian" in item for item in explanations)
+    assert any("Price preference: tier 2 matches" in item for item in explanations)
+    assert any("exact city match (New Delhi)" in item for item in explanations)
+    assert any("Online delivery: requested Yes; catalog says Yes (match)" in item for item in explanations)
+    assert any("Table booking: requested No; catalog says No (match)" in item for item in explanations)
+    assert any("Observed" in item and "1000" in item for item in explanations)
+    assert any("0.9123 from Scikit-Learn weighted cosine" in item for item in explanations)
+
+    unknown_service = dict(row)
+    unknown_service["Has Online delivery"] = "Unknown"
+    unknown_service_payload = build_recommendation_payload(online_delivery=False)
+    unknown_explanations = build_recommendation_explanations(unknown_service, unknown_service_payload)
+    assert any("catalog says Unknown (unknown)" in item for item in unknown_explanations)
+
+
+def test_feedback_store_records_and_updates_only_allowed_fields(tmp_path: Path) -> None:
+    db_path = tmp_path / "nested" / "feedback.sqlite3"
+    query_id = "f10a4fa4-590e-41e0-94a2-20e05f17de1d"
+
+    save_feedback(
+        db_path,
+        query_id=query_id,
+        restaurant_id=42,
+        model_strategy="sklearn",
+        rank=1,
+        feedback="Like",
+    )
+    save_feedback(
+        db_path,
+        query_id=query_id,
+        restaurant_id=42,
+        model_strategy="keras",
+        rank=2,
+        feedback="Dislike",
+    )
+
+    with sqlite3.connect(db_path) as connection:
+        columns = [item[1] for item in connection.execute("PRAGMA table_info(recommendation_feedback)")]
+        rows = connection.execute(
+            "SELECT query_id, restaurant_id, model_strategy, rank, feedback, timestamp_utc "
+            "FROM recommendation_feedback"
+        ).fetchall()
+    assert columns == ["query_id", "restaurant_id", "model_strategy", "rank", "feedback", "timestamp_utc"]
+    assert len(rows) == 1
+    assert rows[0][:5] == (query_id, 42, "keras", 2, "Dislike")
+    assert rows[0][5].endswith("+00:00")
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"query_id": "not-a-uuid"},
+        {"restaurant_id": True},
+        {"restaurant_id": 0},
+        {"rank": 0},
+        {"model_strategy": "unknown"},
+        {"feedback": "Maybe"},
+    ],
+)
+def test_feedback_store_rejects_invalid_values(tmp_path: Path, overrides: dict[str, object]) -> None:
+    values: dict[str, object] = {
+        "query_id": "f10a4fa4-590e-41e0-94a2-20e05f17de1d",
+        "restaurant_id": 42,
+        "model_strategy": "sklearn",
+        "rank": 1,
+        "feedback": "Like",
+    }
+    values.update(overrides)
+    with pytest.raises(ValueError):
+        save_feedback(tmp_path / "feedback.sqlite3", **values)  # type: ignore[arg-type]
+
+
+def test_streamlit_app_renders_from_the_verified_bundle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """The shipped UI starts from the saved bundle and does not train on startup."""
     artifact_dir = resolve_artifact_dir()
     assert artifact_dir.is_dir()
@@ -122,6 +231,26 @@ def test_streamlit_app_renders_from_the_verified_bundle() -> None:
     app.selectbox(key="budget_currency").set_value("Indian Rupees(Rs.)")
     app.run()
     assert not app.button(key="find_restaurants").disabled
+
+    monkeypatch.setenv("RESTAURANT_RECOMMENDER_FEEDBACK_DB", str(tmp_path / "streamlit-feedback.sqlite3"))
+    app.number_input(key="max_cost").set_value(0)
+    app.run()
+    app.button(key="find_restaurants").click().run(timeout=90)
+    assert not app.exception
+    assert "Why these restaurants were recommended" in [item.label for item in app.expander]
+    assert app.get("form_submit_button")[0].label == "Save feedback"
+
+    app.get("form_submit_button")[0].click().run()
+    assert not app.exception
+    assert any("Feedback saved" in item.value for item in app.success)
+    with sqlite3.connect(tmp_path / "streamlit-feedback.sqlite3") as connection:
+        saved = connection.execute(
+            "SELECT query_id, restaurant_id, model_strategy, rank, feedback, timestamp_utc "
+            "FROM recommendation_feedback"
+        ).fetchone()
+    assert saved is not None
+    assert saved[0] and saved[1] and saved[2] == "sklearn" and saved[3] == 1 and saved[4] == "Like"
+    assert saved[5].endswith("+00:00")
 
 
 def test_dataset_checksum_and_gps_anomaly_distinction() -> None:

@@ -209,7 +209,7 @@ RESTAURANT_NAME_UNRESOLVED: frozenset[str] = frozenset({
     "bu\ufffd\ufffdno",
     "West\ufffd\ufffdross",
     "Chhalava - \ufffd__Lava",
-    "They\ufffd_\ufffd\ufffd\ufffd",
+    "They\ufffd_\ufffd\ufffd\ufffd\ufffd",
     "KBC\ufffd_",
 })
 

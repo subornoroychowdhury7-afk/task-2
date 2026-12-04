@@ -18,9 +18,12 @@ An audited, leakage-free **content-based restaurant recommendation ML prototype*
 | :--- | :--- |
 | [`restaurant_recommender.py`](restaurant_recommender.py) | Single source of truth: leakage-free preprocessing, `UserPreferences` validation, five ranking strategies, strict budget/location filters, partial-query training/evaluation, Protocol A/B, brand-disjoint and multi-seed evaluation, warmed latency, prior sensitivity, and versioned SHA-256 `save()`/`load()`. |
 | [`demo_app.py`](demo_app.py) | Hardened HTTP REST API & single-page UI (DOM `textContent` XSS-safe rendering, 64 KB body limit `413`, strict JSON bool/dict checks `400`, `Content-Type` enforcement `415`, `/api/docs`, localhost default binding). |
+| [`streamlit_app.py`](streamlit_app.py) | Additional interactive UI. Loads and checksum-verifies the trusted six-file bundle; it never trains models on app startup. |
+| [`scripts/build_artifacts.py`](scripts/build_artifacts.py) | One-time artifact builder with immediate reload and integrity verification. |
+| [`artifacts/`](artifacts/) | Versioned, checksummed bundle required by the Streamlit deployment (six model/catalog files plus metadata). |
 | [`Task_2_Restaurant_Recommendation.ipynb`](Task_2_Restaurant_Recommendation.ipynb) | Executed Jupyter & Google Colab notebook importing directly from `restaurant_recommender.py` with zero code duplication. |
 | [`Task_2_Restaurant_Recommendation_Presentation.pptx`](Task_2_Restaurant_Recommendation_Presentation.pptx) | 11-slide technical & executive presentation generated directly from live benchmark runs. |
-| [`tests/test_recommender.py`](tests/test_recommender.py) | 21 automated `pytest` tests, including partial-query comparison, location validation, and transparent similarity score checks. |
+| [`tests/test_recommender.py`](tests/test_recommender.py) | Automated `pytest` coverage for evaluation, API security, recommendation behavior, and three Streamlit preference combinations. |
 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | GitHub Actions workflow running Ruff lint, SHA-256 dataset check, `pytest-cov` (`--cov-fail-under=80`), and full end-to-end Jupyter notebook execution. |
 | [`requirements.txt`](requirements.txt) / [`requirements-dev.txt`](requirements-dev.txt) / [`requirements-lock.txt`](requirements-lock.txt) | Runtime dependencies, development/lint/notebook tools, and exact `pip freeze` lockfile. |
 | [`Dataset .csv`](Dataset%20.csv) | Included benchmark catalog (`9,551` rows; SHA-256: `a6dd60a62021bf7e227a7998eb242b40e11b1919c0eb7d4039b1893c541bf33d`). |
@@ -44,7 +47,7 @@ pip install -r requirements-dev.txt
 ### 2. Run Quality Gates & Benchmarks
 ```powershell
 # Static linting
-ruff check restaurant_recommender.py demo_app.py tests
+ruff check restaurant_recommender.py demo_app.py streamlit_app.py scripts tests
 
 # Full verification & coverage suite
 pytest -v --cov=restaurant_recommender --cov=demo_app --cov-report=term-missing
@@ -52,6 +55,19 @@ pytest -v --cov=restaurant_recommender --cov=demo_app --cov-report=term-missing
 # Full benchmark (Protocol A, country Protocol B w/ brand-clustered 95% CIs, partial-query profiles, brand split, seeds, latency, prior sweep) & save verified v2.1 bundle
 python restaurant_recommender.py --epochs 20 --benchmark --save-dir artifacts
 ```
+
+### Streamlit UI
+The repository includes a previously trained, checksum-verified bundle in `artifacts/`. Install the exact environment from `requirements-lock.txt`, then launch the UI:
+```powershell
+streamlit run streamlit_app.py
+```
+The UI offers cuisine and price-tier preferences, currency-aware strict budgets, city/country and service filters, five ranking strategies, and ranked restaurant details. Unknown original costs are excluded from budget-qualified results unless estimated prices are explicitly enabled. Results are catalog-based rankings, not evidence of user satisfaction.
+
+To rebuild the bundle after changing the model or dataset, run this once during preparation, then commit or deploy all six verified artifact files with `metadata.json`:
+```powershell
+python scripts/build_artifacts.py --output artifacts --epochs 15 --seed 42
+```
+For a bundle stored elsewhere, set `RESTAURANT_RECOMMENDER_ARTIFACT_DIR` to its directory before launching Streamlit. Load only bundles from trusted storage because the existing loader deserializes Python model files. The app reports an actionable error if the bundle is missing or its integrity check fails. Streamlit Community Cloud should use the repository, `main` branch, `streamlit_app.py` entry point, and the pinned root `requirements.txt`.
 
 ---
 
@@ -100,5 +116,5 @@ Local environment: Python 3.12.9, Windows 11, NumPy 2.5.5, scikit-learn 1.9.1, P
 - **Brand-disjoint cold start:** GroupShuffleSplit on Canonical_Brand produced 7,613 training rows, 1,938 validation rows, and zero overlapping brands. In 40-query comparisons, Scikit-Learn's co-occurring twin rate was 11.0% on the item split and 9.0% on the brand-disjoint split; its cuisine hit rate changed from 83.75% to 93.0%. The notebook reports item-level and brand-disjoint metrics separately for every model.
 - **Seed stability:** Across seeds 42, 7, 123, Protocol A Proxy NDCG standard deviations were 0.0016 for Scikit-Learn, 0.0358 for PyTorch, and 0.0151 for Keras.
 - **Auxiliary predictions:** Keras quality-head validation RMSE was 0.0830 (R² 0.5499, Spearman 0.6353). Price-head validation RMSE/MAE were 0.1795/0.1353 after the price feature block was zeroed at inference. These held-out catalog targets are separate from recommendation ranking and user preference accuracy.
-- **Warmed latency (median / P95, ms):** popularity 6.192 / 8.190, PyTorch 10.949 / 15.944, Simple TF-IDF 12.715 / 15.961, Scikit-Learn 20.578 / 30.945, and Keras 22.462 / 40.347, measured on the local Windows CPU environment. Timing is machine- and load-dependent.
-- **Test run:** 21 tests passed; combined coverage was 87.93% (above the 80% gate). The suite emitted 18,614 upstream Keras/PyTorch and NumPy deprecation warnings about `__array__` not accepting a `copy` keyword; they did not fail tests.
+- **Warmed latency (median / P95, ms):** popularity 5.906 / 7.180, PyTorch 9.751 / 15.357, Simple TF-IDF 11.478 / 13.153, Scikit-Learn 16.280 / 18.618, and Keras 16.702 / 25.030, measured in the final fresh local Python 3.12 Windows CPU run. Timing is machine- and load-dependent.
+- **Test run:** 23 tests passed; combined coverage was 88.19% (above the 80% gate). The suite emitted 18,614 upstream Keras/PyTorch and NumPy deprecation warnings about `__array__` not accepting a `copy` keyword; they did not fail tests.

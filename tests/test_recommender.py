@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import numpy as np
 import pandas as pd
 import pytest
+from streamlit.testing.v1 import AppTest
 
 from demo_app import (
     MAX_REQUEST_BYTES,
@@ -43,12 +44,84 @@ from restaurant_recommender import (
     prior_strength_sensitivity,
     resolve_dataset_path,
 )
+from streamlit_app import build_recommendation_payload, resolve_artifact_dir, run_recommendation_query
 
 
 @pytest.fixture(scope="module")
 def fitted_system() -> RestaurantRecommenderSystem:
     """Fit the full leakage-free recommender pipeline once per test module."""
     return RestaurantRecommenderSystem(random_state=42).fit(epochs=8)
+
+
+def test_streamlit_query_path_handles_three_preference_combinations(
+    fitted_system: RestaurantRecommenderSystem,
+) -> None:
+    """Exercise the UI's shared request path with cuisine, budget, and service preferences."""
+    assert fitted_system.df is not None
+    df = fitted_system.df
+    new_delhi = df.loc[df["City_Clean"].eq("New Delhi")].iloc[0]
+    service_no = df.loc[
+        df["Has Online delivery"].eq("No") & df["City_Clean"].notna()
+    ].iloc[0]
+
+    payloads = [
+        build_recommendation_payload(
+            cuisines=["Italian", "Pizza"],
+            price_tier=2,
+            city="New Delhi",
+            country_code=int(new_delhi["Country Code"]),
+            strict_city=True,
+            strict_country=True,
+            online_delivery=True,
+            strict_services=True,
+            top_k=5,
+        ),
+        build_recommendation_payload(
+            cuisines=["North Indian"],
+            max_cost=900,
+            budget_currency="INR",
+            city="New Delhi",
+            strict_city=True,
+            top_k=5,
+        ),
+        build_recommendation_payload(
+            cuisines=[str(service_no["Cuisine_List"][0])],
+            city=str(service_no["City_Clean"]),
+            country_code=int(service_no["Country Code"]),
+            online_delivery=False,
+            strict_city=True,
+            strict_country=True,
+            strict_services=True,
+            top_k=5,
+        ),
+    ]
+
+    for payload in payloads:
+        status_code, response = run_recommendation_query(fitted_system, payload)
+        assert status_code == 200, response
+        assert response["recommendations"]
+        assert all("Match_Score" in row and "Currency" in row for row in response["recommendations"])
+
+
+def test_streamlit_app_renders_from_the_verified_bundle() -> None:
+    """The shipped UI starts from the saved bundle and does not train on startup."""
+    artifact_dir = resolve_artifact_dir()
+    assert artifact_dir.is_dir()
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "streamlit_app.py")).run(
+        timeout=90
+    )
+    assert not app.exception
+    assert app.title[0].value == "Restaurant Recommendation Prototype"
+    assert [button.label for button in app.button] == ["Find restaurants"]
+
+    app.number_input(key="max_cost").set_value(1000)
+    app.run()
+    assert "Choose a currency" in app.info[0].value
+    assert app.button(key="find_restaurants").disabled
+
+    app.selectbox(key="budget_currency").set_value("Indian Rupees(Rs.)")
+    app.run()
+    assert not app.button(key="find_restaurants").disabled
 
 
 def test_dataset_checksum_and_gps_anomaly_distinction() -> None:

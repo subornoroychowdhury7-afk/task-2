@@ -39,6 +39,14 @@ jobs:
         run: |
           python scripts/build_artifacts.py --output artifacts --epochs 15 --seed 42
 
+      - name: Upload schema 2.2 deployment bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: task2-schema-2.2-model-bundle
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Run pytest suite with coverage gate
         run: |
           pytest -v --cov=restaurant_recommender --cov=demo_app --cov=feedback_store --cov-report=term-missing --cov-fail-under=80

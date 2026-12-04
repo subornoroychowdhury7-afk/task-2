@@ -675,6 +675,7 @@ def test_country_consistent_protocol_b_and_empty_anchor_rejection(
 
     original_recommend = fitted_system.recommend
     pools_by_model: dict[str, list[tuple[int, ...]]] = {}
+    cues_by_model: dict[str, list[tuple[str, ...]]] = {}
 
     def observe_recommend(prefs, top_k=10, model="sklearn", relax_on_empty=False, candidate_indices=None):
         assert candidate_indices is not None
@@ -685,6 +686,7 @@ def test_country_consistent_protocol_b_and_empty_anchor_rejection(
         pool_countries = fitted_system.df.iloc[list(pool)]["Country Code"].to_numpy(dtype=int)
         assert (pool_countries == int(prefs.country_code)).all()
         pools_by_model.setdefault(model, []).append(pool)
+        cues_by_model.setdefault(model, []).append(tuple(str(cue) for cue in prefs.cuisines))
         return original_recommend(
             prefs,
             top_k=top_k,
@@ -714,8 +716,11 @@ def test_country_consistent_protocol_b_and_empty_anchor_rejection(
     assert heldout["Anchor_Eligibility"].str.contains("Aggregate rating >= 3.5").all()
     assert (heldout["Sampled_Brands"] >= 2).all()
     assert set(pools_by_model) == {"popularity", "simple_tfidf", "sklearn", "pytorch", "keras"}
+    assert set(cues_by_model) == set(pools_by_model)
     reference_pools = pools_by_model["popularity"]
+    reference_cues = cues_by_model["popularity"]
     assert all(pools_by_model[model] == reference_pools for model in pools_by_model)
+    assert all(cues_by_model[model] == reference_cues for model in cues_by_model)
     monkeypatch.undo()
 
     # Empty / impossible validation anchor count must raise explicit ValueError, never silent NaN

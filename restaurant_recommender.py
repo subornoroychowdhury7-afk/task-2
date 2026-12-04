@@ -186,7 +186,7 @@ RESTAURANT_NAME_FIXES: dict[str, str] = {
     "Chef's Basket Pop Up Caf\ufffd\ufffd": "Chef's Basket Pop Up Café",
     "Saut\ufffd\ufffded Stories": "Sautéed Stories",
     "Freshco - The Health Caf\ufffd\ufffd": "Freshco - The Health Café",
-    "Eden Noodles Cafe \ufffd__·\ufffd_\ufffd\ufffd_\ufffd\ufffd": "Eden Noodles Cafe",
+    "Eden Noodles Cafe \ufffd__·\ufffd_\ufffd\ufffd_\ufffd\ufffd_\ufffd\ufffd": "Eden Noodles Cafe",
     "Grand Caf\ufffd\ufffd & Beach": "Grand Café & Beach",
     "Masaba\ufffd\ufffd۱ Kebap\ufffd_۱s۱": "Masabaşı Kebapçısı",
     "Me\ufffd\ufffdhur Tavac۱ Recep Usta": "Meşhur Tavacı Recep Usta",

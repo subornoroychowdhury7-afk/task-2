@@ -30,7 +30,7 @@ def test_known_name_is_repaired_and_original_is_preserved() -> None:
 
 
 def test_unrecoverable_name_uses_neutral_id_fallback() -> None:
-    raw_name = "They\ufffd_\ufffd\ufffd\ufffd"
+    raw_name = "They\ufffd_\ufffd\ufffd\ufffd\ufffd"
     raw = pd.DataFrame(
         {
             "Restaurant ID": [18371428],

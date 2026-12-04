@@ -35,6 +35,10 @@ jobs:
         run: |
           python -c "from restaurant_recommender import DATASET_SHA256, compute_file_sha256, resolve_dataset_path; p = resolve_dataset_path(); actual = compute_file_sha256(p); assert actual == DATASET_SHA256, f'{actual} != {DATASET_SHA256}'; print('SHA-256 verified:', actual)"
 
+      - name: Build and verify current artifact bundle
+        run: |
+          python scripts/build_artifacts.py --output artifacts --epochs 15 --seed 42
+
       - name: Run pytest suite with coverage gate
         run: |
           pytest -v --cov=restaurant_recommender --cov=demo_app --cov=feedback_store --cov-report=term-missing --cov-fail-under=80

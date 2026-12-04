@@ -843,6 +843,8 @@ def validate_preferences(prefs: UserPreferences) -> None:
             )
     if prefs.budget_currency is not None:
         prefs.budget_currency = resolve_currency_name(prefs.budget_currency)
+        if prefs.country_code is None:
+            raise ValueError("budget_currency requires country_code; currency labels are not globally unique.")
 
     # Validate service flags
     _normalize_bool_pref(prefs.online_delivery, "online_delivery")
@@ -1005,8 +1007,9 @@ class ContentFeatureSpace:
             frac = float(target_price) - low_t
 
             def _pct_for_tier(tier: int) -> float:
-                if prefs.budget_currency and (prefs.budget_currency, tier) in self.currency_tier_pct_:
-                    return self.currency_tier_pct_[(prefs.budget_currency, tier)]
+                partition = f"{int(prefs.country_code)}::{prefs.budget_currency}" if prefs.budget_currency and prefs.country_code is not None else None
+                if partition and (partition, tier) in self.currency_tier_pct_:
+                    return self.currency_tier_pct_[(partition, tier)]
                 return self.price_tier_pct_.get(tier, float((tier - 0.5) / 4.0))
 
             inferred_pct = (1.0 - frac) * _pct_for_tier(low_t) + frac * _pct_for_tier(high_t)

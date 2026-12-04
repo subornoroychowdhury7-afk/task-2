@@ -397,15 +397,16 @@ def repair_restaurant_names(
     """
     out = df.copy()
     if "Restaurant_Name_Raw" not in out.columns:
-        out["Restaurant_Name_Raw"] = out["Restaurant Name"].astype(str).str.strip()
+        out["Restaurant_Name_Raw"] = out["Restaurant Name"].astype(str)
 
-    raw = out["Restaurant_Name_Raw"].astype(str).str.strip()
-    damaged = raw.str.contains("\ufffd", regex=False)
-    repaired = raw.map(RESTAURANT_NAME_FIXES)
+    raw = out["Restaurant_Name_Raw"].astype(str)
+    normalized = raw.str.strip()
+    damaged = normalized.str.contains("\ufffd", regex=False)
+    repaired = normalized.map(RESTAURANT_NAME_FIXES)
     resolved = damaged & repaired.notna()
     unresolved = damaged & repaired.isna()
 
-    out["Restaurant Name"] = raw
+    out["Restaurant Name"] = normalized
     out.loc[resolved, "Restaurant Name"] = repaired.loc[resolved]
     if unresolved.any():
         ids = out.loc[unresolved, "Restaurant ID"].astype(str)
@@ -418,10 +419,10 @@ def repair_restaurant_names(
 
     audit = {
         "restaurant_name_encoding_affected_rows": int(damaged.sum()),
-        "restaurant_name_encoding_affected_unique_values": int(raw.loc[damaged].nunique()),
+        "restaurant_name_encoding_affected_unique_values": int(normalized.loc[damaged].nunique()),
         "restaurant_name_encoding_repaired_rows": int(resolved.sum()),
         "restaurant_name_encoding_unresolved_rows": int(unresolved.sum()),
-        "restaurant_name_encoding_unresolved_unique_values": int(raw.loc[unresolved].nunique()),
+        "restaurant_name_encoding_unresolved_unique_values": int(normalized.loc[unresolved].nunique()),
         "restaurant_name_encoding_mapping_version": "1.0",
     }
     return out, audit
@@ -447,10 +448,10 @@ def clean_restaurants_deterministic(
     exact_dups = int(df.duplicated().sum())
     id_dups = int(df["Restaurant ID"].duplicated().sum())
 
+    df, name_encoding_audit = repair_restaurant_names(df)
+
     for col in ["Restaurant Name", "City", "Address", "Locality", "Locality Verbose", "Currency"]:
         df[col] = df[col].astype(str).str.strip()
-
-    df, name_encoding_audit = repair_restaurant_names(df)
 
     df["City_Clean"] = df["City"].replace(CITY_FIXES).str.replace("\ufffd", "", regex=False)
     df["Currency_Clean"] = df["Currency"].replace(CURRENCY_FIXES)

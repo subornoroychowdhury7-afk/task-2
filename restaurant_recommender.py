@@ -200,7 +200,7 @@ RESTAURANT_NAME_FIXES: dict[str, str] = {
     "Dem Karak\ufffd_y": "Dem Karaköy",
     "Karak\ufffd_y G\ufffd_ll\ufffd_o\ufffd\ufffdlu": "Karaköy Güllüoğlu",
     "Ceviz A\ufffd\ufffdac۱": "Ceviz Ağacı",
-    "A\ufffd\ufffd\ufffd_k Kahve": "Aşşk Kahve",
+    "A���k Kahve": "Aşık Kahve",
 }
 
 # These five distinct strings are too damaged to reconstruct without guessing.

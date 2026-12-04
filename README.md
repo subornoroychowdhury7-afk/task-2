@@ -63,7 +63,7 @@ python restaurant_recommender.py --epochs 20 --benchmark --save-dir artifacts
 ```
 
 ### Streamlit UI
-The repository includes a previously trained, checksum-verified bundle in `artifacts/`. Install the exact environment from `requirements-lock.txt`, then launch the UI:
+The repository currently contains a checksum-verified schema-2.1 bundle in `artifacts/`. This branch changes the loader contract to schema 2.2; rebuild the bundle with the command below before launching or deploying this branch. Do not pair schema-2.2 code with the old schema-2.1 files. Install the exact environment from `requirements-lock.txt`, then rebuild:
 ```powershell
 streamlit run streamlit_app.py
 ```

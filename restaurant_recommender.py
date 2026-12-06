@@ -42,6 +42,8 @@ os.environ.setdefault("KERAS_HOME", str(Path(tempfile.gettempdir()) / "keras_cac
 if importlib.util.find_spec("tensorflow") is None:
     os.environ.setdefault("KERAS_BACKEND", "torch")
 
+from artifact_signing import verify_manifest_signature
+
 import joblib
 import numpy as np
 import pandas as pd
@@ -867,6 +869,17 @@ def validate_preferences(prefs: UserPreferences) -> None:
     if prefs.country_code is not None and int(prefs.country_code) not in COUNTRY_CODE_MAP:
         raise ValueError(
             f"Unsupported country_code {prefs.country_code}. Supported dataset codes: {sorted(COUNTRY_CODE_MAP)}."
+        )
+
+    # Source audit: code 162 maps to the Philippines, but all 22 source rows
+    # carry the label Botswana Pula(P). Until authoritative provenance resolves
+    # this conflict, do not claim that a numeric max_cost is denominated correctly.
+    if prefs.max_cost is not None and prefs.country_code == 162:
+        raise ValueError(
+            "Monetary budget filtering is disabled for country_code=162: "
+            "the country map identifies the Philippines but the source catalog "
+            "labels all 22 records as Botswana Pula(P). Verify the source currency "
+            "from an authoritative source before enabling budgets for this market."
         )
 
     if prefs.city is not None:
@@ -2333,6 +2346,20 @@ class RestaurantRecommenderSystem:
                 raise ValueError(
                     f"Checksum mismatch for '{fname}': expected {expected_sha}, got {actual_sha}."
                 )
+
+        # Optional authenticity check, performed before any pickle/joblib deserialization.
+        signing_key = os.environ.get("RESTAURANT_ARTIFACT_SIGNING_KEY")
+        require_signature = os.environ.get("RESTAURANT_ARTIFACT_REQUIRE_SIGNATURE", "").strip().lower() in {
+            "1", "true", "yes"
+        }
+        has_signature = "signature" in meta
+        if signing_key:
+            verify_manifest_signature(meta, signing_key)
+        elif require_signature or has_signature:
+            raise ValueError(
+                "Artifact manifest signature verification is required, but "
+                "RESTAURANT_ARTIFACT_SIGNING_KEY is not configured."
+            )
 
         bundle = joblib.load(art / "sklearn_pipeline.joblib")
         if bundle.get("artifact_version") != ARTIFACT_SCHEMA_VERSION:

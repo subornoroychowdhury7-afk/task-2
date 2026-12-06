@@ -18,6 +18,10 @@ feedback.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
 
+# Private evaluation data: never commit holdout inputs or participant responses
+evaluation_private/
+human_evaluation_private/
+
 # OS & Editor artifacts
 .DS_Store
 Thumbs.db

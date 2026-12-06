@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
@@ -530,7 +529,7 @@ def main() -> None:
                     rank=selected["Rank"],
                     feedback=selected_feedback,
                 )
-            except (OSError, sqlite3.Error, ValueError) as exc:
+            except Exception as exc:  # database drivers expose different exception classes
                 st.error(f"Feedback could not be saved ({type(exc).__name__}).")
             else:
                 st.success("Feedback saved. It will not change this recommendation ranking.")

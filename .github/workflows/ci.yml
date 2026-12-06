@@ -85,3 +85,24 @@ jobs:
           path: /tmp/executed_task2.ipynb
           if-no-files-found: error
           retention-days: 30
+
+      - name: Regenerate presentation using the approved balanced-cue evidence snapshot
+        run: |
+          python scripts/refresh_presentation.py --input Task_2_Restaurant_Recommendation_Presentation.pptx --output /tmp/Task_2_Restaurant_Recommendation_Presentation_UPDATED.pptx
+          python - <<'PY'
+          from pptx import Presentation
+          from pathlib import Path
+          path = Path("/tmp/Task_2_Restaurant_Recommendation_Presentation_UPDATED.pptx")
+          presentation = Presentation(path)
+          assert len(presentation.slides) == 11, f"Expected 11 slides, got {len(presentation.slides)}"
+          assert path.stat().st_size > 100_000, "Updated presentation appears unexpectedly small"
+          print(f"Updated presentation verified: {len(presentation.slides)} slides, {path.stat().st_size:,} bytes")
+          PY
+
+      - name: Upload updated presentation evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: task2-updated-presentation
+          path: /tmp/Task_2_Restaurant_Recommendation_Presentation_UPDATED.pptx
+          if-no-files-found: error
+          retention-days: 30

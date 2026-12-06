@@ -94,19 +94,37 @@ def test_analyzer_accepts_legacy_strategy_pair_column(tmp_path) -> None:
     assert set(result["strategy_summary"]["strategy"]) == {"sklearn", "keras"}
 
 
-def test_unconsented_rows_are_excluded_and_no_consent_is_rejected(tmp_path) -> None:
+def test_unconsented_rows_are_excluded_and_blank_consent_is_not_consent(tmp_path) -> None:
     path = tmp_path / "responses.csv"
     rows = _response_rows()
-    rows[0]["consent_confirmed"] = "false"
-    pd.DataFrame(rows).to_csv(path, index=False)
+    for row in rows:
+        row["strategy_pair"] = "sklearn|keras"
+    declined_rows = _response_rows(participant="P002", query="P002-S1")
+    for row in declined_rows:
+        row["consent_confirmed"] = ""
+        row["strategy_pair"] = "sklearn|keras"
+    pd.DataFrame(rows + declined_rows).to_csv(path, index=False)
+
     result = analyze_human_evaluation(path, n_boot=200)
-    assert result["summary"]["excluded_unconsented_row_count"] == 1
+    assert result["summary"]["excluded_unconsented_row_count"] == 10
     assert result["summary"]["consented_participant_count"] == 1
 
     for row in rows:
-        row["consent_confirmed"] = "false"
+        row["consent_confirmed"] = ""
     pd.DataFrame(rows).to_csv(path, index=False)
     with pytest.raises(ValueError, match="No rows have confirmed consent"):
+        analyze_human_evaluation(path, n_boot=200)
+
+
+def test_mixed_consent_status_within_participant_is_rejected(tmp_path) -> None:
+    path = tmp_path / "responses.csv"
+    rows = _response_rows()
+    rows[0]["consent_confirmed"] = "false"
+    for row in rows:
+        row["strategy_pair"] = "sklearn|keras"
+    pd.DataFrame(rows).to_csv(path, index=False)
+
+    with pytest.raises(ValueError, match="Consent status must be consistent"):
         analyze_human_evaluation(path, n_boot=200)
 
 

@@ -204,7 +204,7 @@ def _write_markdown_report(
     lines.extend(
         [
             "",
-            "Confidence intervals are participant-cluster bootstrap percentile intervals and are included in the strategy_metrics.csv output. They are descriptive uncertainty summaries, not significance tests.",
+            "Confidence intervals are participant-cluster bootstrap percentile intervals and are included in strategy_summary.csv and pairwise_summary.csv. They are descriptive uncertainty summaries, not significance tests.",
             "",
             "## Direct pairwise preferences",
             "",
@@ -213,7 +213,7 @@ def _write_markdown_report(
         ]
     )
     if pairwise_summary.empty:
-        lines.append("| No comparisons | — | — | — | — | — |")
+        lines.append("| No comparisons | — | — | — | — | — | — |")
     else:
         for _, row in pairwise_summary.iterrows():
             rate = row["a_win_rate_excluding_ties"]

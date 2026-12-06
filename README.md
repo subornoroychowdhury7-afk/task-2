@@ -33,7 +33,8 @@ A fit-safe, leakage-controlled **content-based restaurant recommendation ML prot
 | [`artifacts/`](artifacts/) | Versioned, checksummed bundle required by the Streamlit deployment (six model/catalog files plus metadata). |
 | [`Task_2_Restaurant_Recommendation.ipynb`](Task_2_Restaurant_Recommendation.ipynb) | Jupyter & Google Colab report importing directly from `restaurant_recommender.py`; includes field-level data-quality/domain audits, per-model weakest-persona diagnostics, Protocol A/B, balanced-cue distributions, and reproducibility checks. Re-run all cells for current metrics. |
 | [`DATA_AUDIT_REPORT.md`](DATA_AUDIT_REPORT.md) | Raw 9,551 × 21 field audit, numeric-domain checks, GPS sentinel counts, encoding artifacts, and documented currency-data limitations for the committed dataset checksum. |
-| [`Task_2_Restaurant_Recommendation_Presentation.pptx`](Task_2_Restaurant_Recommendation_Presentation.pptx) | 11-slide technical & executive presentation generated directly from live benchmark runs. |
+| [`Task_2_Restaurant_Recommendation_Presentation.pptx`](Task_2_Restaurant_Recommendation_Presentation.pptx) | Source 11-slide deck. CI regenerates a synchronized version from the approved balanced-cue evidence snapshot and uploads it as the `task2-updated-presentation` workflow artifact. |
+| [`scripts/refresh_presentation.py`](scripts/refresh_presentation.py) | Reproducible deck refresh for Protocol A/B metrics, brand-disjoint results, schema 2.2, and evaluation caveats. |
 | [`tests/`](tests/) | Automated tests for evaluation, API security, artifact signatures, fail-closed currency handling, feedback storage, recommendation behavior, and Streamlit preference combinations. |
 | [`PRODUCTION_READINESS.md`](PRODUCTION_READINESS.md) | Implemented safeguards, production deployment prerequisites, and evaluation limitations that require real evidence. |
 | [`HUMAN_EVALUATION_PROTOCOL.md`](HUMAN_EVALUATION_PROTOCOL.md) / [`human_evaluation_template.csv`](human_evaluation_template.csv) | Voluntary, privacy-conscious human evaluation protocol and blank response template; no participant responses are fabricated or committed. |
@@ -116,9 +117,8 @@ The TLS flag is an operator assertion, not TLS provided by this Python server. T
 ### API Security & Error Codes
 - `200 OK`: Returns `{"meta": {...}, "recommendations": [...]}`. Note `Cost_Was_Zero == 1` records are excluded from `max_cost` by default and labeled `Cost_Source: "Imputed Estimate"` when `allow_estimated_cost: true`.
 - `400 Bad Request`: Malformed/non-object JSON, invalid field type/range, unsupported country code, invalid city/country combination, missing city/country for a strict location filter, `max_cost` without `country_code`, currency label not present in the selected country, or non-boolean flag (e.g., string `"false"`).
-- `413 Payload Too Large`: Request body exceeds `65,536` bytes.
 - `401 Unauthorized`: Missing or invalid bearer token when `RESTAURANT_API_TOKEN` is configured.
-- `413 Payload Too Large`: Request body exceeds 65,536 bytes.
+- `413 Payload Too Large`: Request body exceeds `65,536` bytes.
 - `415 Unsupported Media Type`: Missing or non-`application/json` `Content-Type` header on `POST`.
 - `429 Too Many Requests`: Per-process sliding-window request limit exceeded.
 
@@ -147,4 +147,4 @@ Local environment: Python 3.12.9, Windows 11, NumPy 2.5.5, scikit-learn 1.9.1, P
 - **Seed stability:** Across seeds 42, 7, 123, Protocol A Proxy NDCG standard deviations were 0.0016 for Scikit-Learn, 0.0358 for PyTorch, and 0.0151 for Keras.
 - **Auxiliary predictions:** Keras quality-head validation RMSE was 0.0830 (R² 0.5499, Spearman 0.6353). Price-head validation RMSE/MAE were 0.1795/0.1353 after the price feature block was zeroed at inference. These held-out catalog targets are separate from recommendation ranking and user preference accuracy.
 - **Warmed latency (median / P95, ms):** popularity 5.906 / 7.180, PyTorch 9.751 / 15.357, Simple TF-IDF 11.478 / 13.153, Scikit-Learn 16.280 / 18.618, and Keras 16.702 / 25.030, measured in the final fresh local Python 3.12 Windows CPU run. Timing is machine- and load-dependent.
-- **Automated verification on the current base `main` (run #62, commit `d834a3c8f2f78998c4cfa13cd73c0c7a500e3dfd`):** Ruff passed; the dataset SHA-256 matched; schema-2.2 artifacts were rebuilt and uploaded; 41 tests passed with 88.91% coverage; the full notebook executed 8/8 code cells with zero errors. The changes described in this branch add further unit tests and protections; their own CI result must be checked on the pull request before merging.
+- **Automated verification on the current base `main` (run #62, commit `d834a3c8f2f78998c4cfa13cd73c0c7a500e3dfd`):** Ruff passed; the dataset SHA-256 matched; schema-2.2 artifacts were rebuilt and uploaded; 41 tests passed with 88.91% coverage; the full notebook executed 8/8 code cells with zero errors. The pull-request workflow for this branch additionally tests the HMAC and API-protection utilities, rebuilds the notebook, and regenerates/uploads the synchronized PowerPoint as `task2-updated-presentation`; verify that run before merging.

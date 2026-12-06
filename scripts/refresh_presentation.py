@@ -4,7 +4,6 @@ import argparse
 import tempfile
 from pathlib import Path
 
-import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 from pptx import Presentation

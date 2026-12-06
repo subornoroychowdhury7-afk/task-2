@@ -332,6 +332,7 @@ def analyze_human_evaluation(
     preference_rows: list[dict[str, Any]] = []
     list_metric_rows: list[dict[str, Any]] = []
     incomplete_comparison_count = 0
+    complete_comparison_count = 0
     missing_rating_count = int((~rated).sum())
 
     for key, group in data.groupby(COMPARISON_KEYS, sort=True, dropna=False):
@@ -379,7 +380,7 @@ def analyze_human_evaluation(
                 )
 
         comparison_complete = True
-        group_has_metric_rows = []
+        group_metric_rows: list[dict[str, Any]] = []
         pooled_relevant_ids = set(
             group.loc[group["rating"].ge(relevance_threshold), "restaurant_id_numeric"].astype(int).tolist()
         )
@@ -412,9 +413,11 @@ def analyze_human_evaluation(
                     "ndcg_at_5": ndcg,
                     "rating_count": 5,
                 }
-                list_metric_rows.append(list_metric)
-                group_has_metric_rows.append(list_metric)
-        if not comparison_complete:
+                group_metric_rows.append(list_metric)
+        if comparison_complete:
+            list_metric_rows.extend(group_metric_rows)
+            complete_comparison_count += 1
+        else:
             incomplete_comparison_count += 1
 
     if not list_metric_rows:
@@ -502,7 +505,6 @@ def analyze_human_evaluation(
 
     participant_count = int(data["participant_code"].nunique())
     date_values = data["study_date_parsed"].dropna() if "study_date_parsed" in data else pd.Series(dtype="datetime64[ns]")
-    complete_comparison_count = int(len(list_metric_rows) / 2)
     complete_list_count = int(len(list_metric_rows))
     strategy_count = int(data["strategy"].nunique())
     summary = {

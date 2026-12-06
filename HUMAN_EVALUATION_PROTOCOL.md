@@ -38,6 +38,8 @@ For each scenario:
 - Repeat with a balanced set of strategy pairs so that every strategy is compared more than once.
 - Do not tell participants which engine is expected to win.
 
+For each CSV comparison, use the exact `strategy_pair` format `strategy_a|strategy_b` (for example, `sklearn|keras`) and set `blind_list_label` to `A` or `B`. Enter the pairwise preference exactly once for each participant/task/query/strategy-pair comparison; leave it blank on the remaining restaurant rows. Each comparison must include ratings from both blind lists.
+
 ## Measures
 
 Report these separately:
@@ -52,6 +54,16 @@ Do not treat a small convenience sample as representative of all diners. Do not 
 ## Data handling
 
 Use the blank human-evaluation CSV template as a response template. Store only random participant codes and study response fields. Enter the pairwise list preference once per participant/task/strategy-pair (for example, on the first row) and leave it blank on the remaining restaurant-rating rows to avoid double-counting. Keep the raw file private; publish only aggregated, de-identified results. Record the number of consenting participants and the evaluation date range in the final report.
+
+## Response analysis
+
+Keep the raw response CSV private. After collecting genuine, consented responses, run:
+
+```bash
+python scripts/analyze_human_evaluation.py path/to/private_responses.csv --output-dir reports/human_evaluation
+```
+
+The analyzer validates consent, strategy-pair labels, both blind lists, top-five ranks, and one pairwise preference per comparison. It writes aggregate-only strategy, task, pairwise-preference, and summary files; participant codes are not included in the outputs. Fewer than five participants is flagged as a pilot. The analyzer does not calculate statistical significance or claim population representativeness.
 
 ## Reporting language
 

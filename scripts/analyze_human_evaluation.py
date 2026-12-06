@@ -169,6 +169,12 @@ def _write_markdown_report(
     strategy_summary: pd.DataFrame,
     pairwise_summary: pd.DataFrame,
 ) -> None:
+    def format_stat(value: Any, ci: Any) -> str:
+        if pd.isna(value):
+            return "NA"
+        ci_text = str(ci).strip()
+        return f"{float(value):.3f} {ci_text}" if ci_text else f"{float(value):.3f} (CI unavailable)"
+
     lines = [
         "# Human recommendation relevance pilot report",
         "",
@@ -181,7 +187,7 @@ def _write_markdown_report(
         "",
         "## Strategy-level results",
         "",
-        "| Strategy | Mean relevance | Precision@5 | Pooled-judgment Recall@5 | NDCG@5 |",
+        "| Strategy | Mean relevance (95% CI) | Precision@5 (95% CI) | Pooled-judgment Recall@5 (95% CI) | NDCG@5 (95% CI) |",
         "|---|---:|---:|---:|---:|",
     ]
     if strategy_summary.empty:
@@ -189,10 +195,11 @@ def _write_markdown_report(
     else:
         for _, row in strategy_summary.iterrows():
             lines.append(
-                f"| {row['strategy']} | {row['relevance_mean']:.3f} "
-                f"| {row['precision_at_5_mean']:.3f} "
-                f"| {row['pooled_judgment_recall_at_5_mean']:.3f} "
-                f"| {row['ndcg_at_5_mean']:.3f} |"
+                f"| {row['strategy']} "
+                f"| {format_stat(row['relevance_mean'], row['relevance_mean_ci95'])} "
+                f"| {format_stat(row['precision_at_5_mean'], row['precision_at_5_ci95'])} "
+                f"| {format_stat(row['pooled_judgment_recall_at_5_mean'], row['pooled_judgment_recall_at_5_ci95'])} "
+                f"| {format_stat(row['ndcg_at_5_mean'], row['ndcg_at_5_ci95'])} |"
             )
     lines.extend(
         [
@@ -201,8 +208,8 @@ def _write_markdown_report(
             "",
             "## Direct pairwise preferences",
             "",
-            "| Strategy A | Strategy B | A wins | B wins | Ties | A win rate (ties excluded) |",
-            "|---|---|---:|---:|---:|---:|",
+            "| Strategy A | Strategy B | A wins | B wins | Ties | A win rate (95% CI, ties excluded) | Tie rate (95% CI) |",
+            "|---|---|---:|---:|---:|---:|---:|",
         ]
     )
     if pairwise_summary.empty:
@@ -211,9 +218,13 @@ def _write_markdown_report(
         for _, row in pairwise_summary.iterrows():
             rate = row["a_win_rate_excluding_ties"]
             rate_text = "—" if pd.isna(rate) else f"{rate:.1%}"
+            rate_ci = str(row["a_win_rate_excluding_ties_ci95"]).strip() or "(CI unavailable)"
+            tie_rate = row["tie_rate"]
+            tie_text = "—" if pd.isna(tie_rate) else f"{tie_rate:.1%}"
+            tie_ci = str(row["tie_rate_ci95"]).strip() or "(CI unavailable)"
             lines.append(
                 f"| {row['strategy_a']} | {row['strategy_b']} | {row['strategy_a_wins']} "
-                f"| {row['strategy_b_wins']} | {row['ties']} | {rate_text} |"
+                f"| {row['strategy_b_wins']} | {row['ties']} | {rate_text} {rate_ci} | {tie_text} {tie_ci} |"
             )
     lines.extend(
         [
@@ -512,7 +523,6 @@ def analyze_human_evaluation(
     complete_list_count = int(len(list_metric_rows))
     strategy_count = int(data["strategy"].nunique())
     summary = {
-        "source_file_name": source.name,
         "consented_participant_count": participant_count,
         "comparison_count": int(len(preference_rows)),
         "task_count": int(data["task_id"].nunique()),

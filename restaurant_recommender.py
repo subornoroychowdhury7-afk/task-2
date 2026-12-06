@@ -42,8 +42,6 @@ os.environ.setdefault("KERAS_HOME", str(Path(tempfile.gettempdir()) / "keras_cac
 if importlib.util.find_spec("tensorflow") is None:
     os.environ.setdefault("KERAS_BACKEND", "torch")
 
-from artifact_signing import verify_manifest_signature
-
 import joblib
 import numpy as np
 import pandas as pd
@@ -58,6 +56,8 @@ from sklearn.metrics.pairwise import cosine_similarity
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import MinMaxScaler, OneHotEncoder
+
+from artifact_signing import verify_manifest_signature
 
 logger = logging.getLogger(__name__)
 

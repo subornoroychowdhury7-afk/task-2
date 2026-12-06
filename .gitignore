@@ -23,3 +23,11 @@ feedback.sqlite3
 Thumbs.db
 *.tmp
 *.log
+
+# Private human-study materials: never commit participant data or the unblinding key
+private/
+reports/human_evaluation/
+**/study_key.csv
+**/facilitator_manifest.csv
+**/*_packet.csv
+**/*human_evaluation*responses*.csv

@@ -131,6 +131,8 @@ def test_mixed_consent_status_within_participant_is_rejected(tmp_path) -> None:
 def test_incomplete_relevance_ratings_are_reported_but_excluded_from_ranking_metrics(tmp_path) -> None:
     path = tmp_path / "responses.csv"
     rows = _response_rows()
+    for row in rows:
+        row["strategy_pair"] = "sklearn|keras"
     rows[0]["relevance_rating_1_to_5"] = ""
     pd.DataFrame(rows).to_csv(path, index=False)
 
@@ -145,6 +147,8 @@ def test_incomplete_relevance_ratings_are_reported_but_excluded_from_ranking_met
 def test_duplicate_ranks_are_rejected(tmp_path) -> None:
     path = tmp_path / "responses.csv"
     rows = _response_rows()
+    for row in rows:
+        row["strategy_pair"] = "sklearn|keras"
     rows[1]["restaurant_rank"] = "1"
     pd.DataFrame(rows).to_csv(path, index=False)
 
@@ -155,6 +159,8 @@ def test_duplicate_ranks_are_rejected(tmp_path) -> None:
 def test_shared_restaurant_must_have_consistent_human_rating(tmp_path) -> None:
     path = tmp_path / "responses.csv"
     rows = _response_rows()
+    for row in rows:
+        row["strategy_pair"] = "sklearn|keras"
     rows[5]["restaurant_id"] = rows[0]["restaurant_id"]
     rows[5]["relevance_rating_1_to_5"] = "1"
     pd.DataFrame(rows).to_csv(path, index=False)

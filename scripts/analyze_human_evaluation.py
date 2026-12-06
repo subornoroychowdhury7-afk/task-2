@@ -236,6 +236,7 @@ def _write_markdown_report(
             "- Recall@5 is pooled-judgment recall over unique relevant restaurants found in the two displayed lists. It is not recall over the full catalog.",
             "- Relevance is operationalized as a participant rating at or above the configured threshold for Precision@5. NDCG@5 uses graded gains of 2^(rating - 1) - 1.",
             "- Shared restaurants appearing in both lists must receive the same rating in both rows. The analyzer checks this.",
+            "- Pairwise wins are aggregated by canonical model pair after unblinding; randomized participant-facing A/B orientation is mapped back to strategy names.",
             "- Results are descriptive. No hypothesis tests, causal claims, conversion claims, or population-representativeness claims are made.",
             "- Do not publish raw response files, participant codes, or the private study key.",
             "",

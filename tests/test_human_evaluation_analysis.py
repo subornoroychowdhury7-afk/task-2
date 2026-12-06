@@ -211,8 +211,12 @@ def test_packet_generator_creates_blinded_balanced_packets(tmp_path, monkeypatch
 
     key = pd.read_csv(output / "study_key.csv")
     assert len(key) == 25
-    assert set(key["strategy_pair"]) == {f"{left}|{right}" for left, right in STRATEGY_PAIRS}
-    per_scenario_pair_counts = key.groupby(["task_id", "strategy_pair"]).size()
+    actual_pairs = {tuple(sorted(value.split("|"))) for value in key["strategy_pair"]}
+    expected_pairs = {tuple(sorted(pair)) for pair in STRATEGY_PAIRS}
+    assert actual_pairs == expected_pairs
+    per_scenario_pair_counts = key.assign(
+        unordered_pair=key["strategy_pair"].map(lambda value: "|".join(sorted(value.split("|"))))
+    ).groupby(["task_id", "unordered_pair"]).size()
     assert (per_scenario_pair_counts == 1).all()
 
 

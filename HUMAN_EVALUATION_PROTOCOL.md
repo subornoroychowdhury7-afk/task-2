@@ -62,7 +62,7 @@ For each scenario, participants see list A and list B, each with five restaurant
 - If shared_across_lists is true, the same restaurant appears in both lists. Give it the same rating in both rows.
 - Prices are shown in local currency. Rows with price_is_estimate=true use an estimated price and must not be interpreted as a confirmed menu price.
 - Record study_date in YYYY-MM-DD format.
-- Leave consent_confirmed blank unless the participant explicitly agrees after reading the study explanation.
+- Record the same consent_confirmed value on every row in a participant packet: true only after explicit agreement; false or blank otherwise.
 
 The generated packet includes one row per restaurant occurrence. The response columns are:
 - participant_code

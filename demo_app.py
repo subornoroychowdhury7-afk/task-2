@@ -68,7 +68,6 @@ API_SCHEMA_DOCS: dict[str, Any] = {
             "responses": {
                 "200": {"meta": "dict", "recommendations": "list[dict]"},
                 "400": "Malformed JSON, invalid field types, string booleans, or validation error",
-                "413": f"Request Content-Length exceeds {MAX_REQUEST_BYTES} bytes",
                 "401": "Missing or invalid bearer token when API_TOKEN is configured",
                 "413": f"Request Content-Length exceeds {MAX_REQUEST_BYTES} bytes",
                 "415": "Unsupported Content-Type (expected application/json)",

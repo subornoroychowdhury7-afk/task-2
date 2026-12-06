@@ -35,7 +35,8 @@ A fit-safe, leakage-controlled **content-based restaurant recommendation ML prot
 | [`DATA_AUDIT_REPORT.md`](DATA_AUDIT_REPORT.md) | Raw 9,551 × 21 field audit, numeric-domain checks, GPS sentinel counts, encoding artifacts, and documented currency-data limitations for the committed dataset checksum. |
 | [`Task_2_Restaurant_Recommendation_Presentation.pptx`](Task_2_Restaurant_Recommendation_Presentation.pptx) | Source 11-slide deck. CI regenerates a synchronized version from the approved balanced-cue evidence snapshot and uploads it as the `task2-updated-presentation` workflow artifact. |
 | [`scripts/refresh_presentation.py`](scripts/refresh_presentation.py) | Reproducible deck refresh for Protocol A/B metrics, brand-disjoint results, schema 2.2, and evaluation caveats. |
-| [`scripts/analyze_human_evaluation.py`](scripts/analyze_human_evaluation.py) | Validates real consented response CSVs and writes aggregate-only relevance and pairwise comparison summaries; never creates synthetic responses. |
+| [`scripts/prepare_human_evaluation.py`](scripts/prepare_human_evaluation.py) | Generates randomized A/B participant packets plus a separate facilitator-only strategy key from the trusted artifact bundle; never generates responses. |
+| [`scripts/analyze_human_evaluation.py`](scripts/analyze_human_evaluation.py) | Validates consented blinded responses and calculates Precision@5, pooled-judgment Recall@5, NDCG@5, pairwise preferences, and participant-cluster bootstrap confidence intervals. |
 | [`tests/`](tests/) | Automated tests for evaluation, API security, artifact signatures, fail-closed currency handling, feedback storage, recommendation behavior, and Streamlit preference combinations. |
 | [`PRODUCTION_READINESS.md`](PRODUCTION_READINESS.md) | Implemented safeguards, production deployment prerequisites, and evaluation limitations that require real evidence. |
 | [`HUMAN_EVALUATION_PROTOCOL.md`](HUMAN_EVALUATION_PROTOCOL.md) / [`human_evaluation_template.csv`](human_evaluation_template.csv) | Voluntary, privacy-conscious human evaluation protocol and blank response template; no participant responses are fabricated or committed. |
@@ -91,19 +92,53 @@ For a bundle stored elsewhere, set `RESTAURANT_RECOMMENDER_ARTIFACT_DIR` to its 
 
 ---
 
-## Human Evaluation (when real responses have been collected)
+## Human Relevance Evaluation (real volunteer pilot)
 
-No human study has been conducted or is represented in this repository. The voluntary protocol, blank template, and response-analysis utility are provided to make a real study reproducible. Keep raw responses private and use only consented data.
+The repository includes a blinded human-evaluation workflow, but **no human study has yet been conducted and no participant responses are included**. Offline Protocol A/B results remain catalog proxies, not user-satisfaction evidence.
 
-After the study is completed, follow the exact CSV field conventions in `HUMAN_EVALUATION_PROTOCOL.md` and run:
+### Prepare participant packets
+
+Use a trusted schema-2.2 artifact bundle and keep the output directory private:
 
 ```bash
-python scripts/analyze_human_evaluation.py path/to/private_responses.csv --output-dir reports/human_evaluation
+python scripts/prepare_human_evaluation.py \
+  --artifacts artifacts \
+  --output-dir private/human_evaluation_study \
+  --participants 5 \
+  --seed 42
 ```
 
-The tool validates consent and response structure, then writes aggregate-only summaries without participant codes. It does not calculate significance tests or turn a small convenience sample into population-level evidence.
+The generator creates five realistic restaurant-search scenarios and five top-five A/B comparisons per participant. A balanced five-pair schedule is rotated across scenarios and participants. A/B orientation and scenario order are randomized. Each participant gets a CSV packet under `participants/`, with no model names or scores. The actual strategy mapping is written only to `study_key.csv`; never share that file with participants or commit it. The generator refuses to overwrite a non-empty output directory and aborts if any strategy cannot provide exactly five recommendations for a scenario.
 
----
+Give each volunteer their matching packet and `PARTICIPANT_INSTRUCTIONS.md`. Obtain explicit informed consent before recording responses. Participants rate each restaurant from 1–5, choose A/B/tie once per comparison, give shared restaurants the same rating in both lists, and enter the study date. Do not collect names, contact details, or other identifying information.
+
+### Analyze genuine responses
+
+After five or more adult volunteers have completed the study, combine only the completed packets into a private response CSV and run:
+
+```bash
+python scripts/analyze_human_evaluation.py \
+  private/consented_responses.csv \
+  --study-key private/human_evaluation_study/study_key.csv \
+  --output-dir reports/human_evaluation \
+  --relevance-threshold 4 \
+  --bootstrap-samples 2000 \
+  --seed 42
+```
+
+The response CSV contains blind A/B labels only. The separate key unblinds strategies for analysis. The analyzer validates consent, key coverage, exactly five unique ranks per list, rating scale, one list preference per comparison, and consistent ratings for any restaurant shared across both lists. Incomplete A/B ratings are counted and excluded from ranking metrics; valid pairwise preferences remain reportable.
+
+Outputs are aggregate-only: `summary.json`, `strategy_summary.csv`, `per_task_summary.csv`, `pairwise_summary.csv`, and `report.md`. No participant identifiers are written to these report tables.
+
+### Metric interpretation
+
+- **Precision@5:** fraction of the displayed five restaurants rated 4 or 5 by default.
+- **Pooled-judgment Recall@5:** unique relevant restaurants in one list divided by unique relevant restaurants judged across the two lists shown for that participant/scenario. This is not full-catalog recall.
+- **NDCG@5:** graded relevance using gain `2^(rating - 1) - 1` and rank discount.
+- **Pairwise preference:** wins and ties by canonicalized strategy pair; randomized A/B votes are mapped back to model names before aggregation.
+- **95% confidence intervals:** percentile bootstrap resampling participant-level means as clusters. They are descriptive uncertainty ranges, not hypothesis tests.
+
+Five participants are a pilot minimum, not a representative sample. Report actual participant and comparison counts, date range, missing ratings, completeness, and limitations. Do not make population-level, causal, conversion, or customer-satisfaction claims from a small convenience sample. Keep response files and the unblinding key private; common private paths are excluded in `.gitignore`.
 
 ## REST API Schema (`demo_app.py`)
 

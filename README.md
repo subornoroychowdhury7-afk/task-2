@@ -147,7 +147,7 @@ curl -s -X POST http://127.0.0.1:8000/api/recommend \
 ---
 
 ## Trusted Model Persistence Notice
-Saved model directories (`artifacts/`) follow **`ARTIFACT_SCHEMA_VERSION = "2.2"`** and record environment metadata plus SHA-256 checksums for all six model/catalog files. Checksums detect corruption but do not authenticate the publisher. The loader now verifies an optional HMAC-SHA256 signature before joblib/pickle deserialization when `RESTAURANT_ARTIFACT_SIGNING_KEY` is configured. Generate a high-entropy secret with `python scripts/generate_artifact_signing_key.py`, store it in the artifact-builder secret store and serving secret store, and set `RESTAURANT_ARTIFACT_REQUIRE_SIGNATURE=1` at the serving environment once all deployed bundles are signed. Never commit the secret. Without the key, unsigned artifacts are accepted only when signature enforcement is not enabled. **Only load bundles from trusted storage.**
+Saved model directories (`artifacts/`) follow **`ARTIFACT_SCHEMA_VERSION = "2.2"`** and record environment metadata plus SHA-256 checksums for all six model/catalog files. Checksums detect corruption but do not authenticate the publisher. The loader can verify an optional HMAC-SHA256 shared-secret MAC before joblib/pickle deserialization when `RESTAURANT_ARTIFACT_SIGNING_KEY` is configured. Generate a high-entropy secret with `python scripts/generate_artifact_signing_key.py`, store it in the artifact-builder secret store and serving secret store, and set `RESTAURANT_ARTIFACT_REQUIRE_SIGNATURE=1` at the serving environment once all deployed bundles are signed. Never commit the secret. Without the key, unsigned artifacts are accepted only when signature enforcement is not enabled. **Only load bundles from trusted storage.**
 
 ---
 

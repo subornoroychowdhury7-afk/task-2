@@ -36,7 +36,21 @@ def main() -> int:
     )
     artifact_dir = recommender.save(output_dir)
 
-    # Loading the bundle verifies its version and all six SHA-256 checksums before use.
+    # Optional authenticity signature. The secret must come from a trusted secret store,
+    # never from the repository or the artifact bundle itself.
+    signing_key = os.environ.get("RESTAURANT_ARTIFACT_SIGNING_KEY")
+    if signing_key:
+        from artifact_signing import sign_metadata_file
+
+        sign_metadata_file(artifact_dir / "metadata.json", signing_key)
+        print("Artifact metadata HMAC-SHA256 signature created.")
+    else:
+        print(
+            "Artifact metadata is checksum-verified but unsigned. "
+            "Configure RESTAURANT_ARTIFACT_SIGNING_KEY for authenticated bundles."
+        )
+
+    # Loading verifies schema, checksums, and (when signed/configured) authenticity.
     RestaurantRecommenderSystem.load(artifact_dir)
     print(f"Verified artifact directory: {artifact_dir}")
     print(f"Dataset SHA-256: {compute_file_sha256(dataset_path)}")

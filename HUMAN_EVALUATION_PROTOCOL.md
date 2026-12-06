@@ -107,7 +107,7 @@ It writes aggregate-only outputs:
 - **Precision@5:** relevant items in a strategy's displayed top five divided by five.
 - **Pooled-judgment Recall@5:** unique relevant restaurant IDs in a strategy's top five divided by unique relevant restaurant IDs judged across the two displayed lists for that participant and scenario. This is a judged-pool metric, not recall over every restaurant in the catalog.
 - **NDCG@5:** ranked gain using 2^rating - 1 and logarithmic rank discount. It uses the full 1–5 relevance scale.
-- **Pairwise preference:** counts A wins, B wins, and ties. A win rate is also reported excluding ties; the A/B-to-model mapping comes only from the private study key.
+- **Pairwise preference:** counts wins and ties by model pair. After unblinding, the analyzer canonicalizes strategy-pair order and maps each A/B vote back to the corresponding strategy, so randomized list orientation does not split one head-to-head comparison.
 - **95% confidence intervals:** percentile bootstrap over participant-level means, resampling participants as clusters. With five participants, intervals are coarse and descriptive, not proof of significance.
 
 The analyzer does not run hypothesis tests or claim statistical significance. Five participants are a pilot minimum, not a conclusive or representative sample. Recruitment from a single friend/classroom group, familiarity with the listed restaurants, country coverage, and order/context effects may all bias results.

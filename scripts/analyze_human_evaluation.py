@@ -375,11 +375,18 @@ def analyze_human_evaluation(
             raise ValueError("list_preference_A_B_tie must be A, B, or tie.")
 
         strategy_a, strategy_b = pair_map[str(key[3])]
+        outcome = preference.upper()
+        # Canonicalize the model pair so randomized A/B orientation does not split
+        # one head-to-head comparison into separate rows. Outcome now refers to
+        # the canonical strategy_a / strategy_b order, not the blind A/B labels.
+        if strategy_a > strategy_b:
+            strategy_a, strategy_b = strategy_b, strategy_a
+            outcome = {"A": "B", "B": "A", "TIE": "TIE"}[outcome]
         preference_rows.append(
             {
                 "strategy_a": strategy_a,
                 "strategy_b": strategy_b,
-                "outcome": preference.upper(),
+                "outcome": outcome,
                 "participant_code": key[0],
                 "task_id": key[1],
             }

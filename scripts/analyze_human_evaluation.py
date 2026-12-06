@@ -145,12 +145,12 @@ def _cluster_bootstrap_ci(
 
 
 def _ndcg_at_5(ratings: np.ndarray) -> float:
-    """NDCG@5 with graded gains 2**rating - 1 and logarithmic rank discount."""
+    """NDCG@5 with graded gains 2**(rating - 1) - 1 and logarithmic rank discount."""
     values = np.asarray(ratings, dtype=float)
     if values.shape != (5,) or not np.isfinite(values).all():
         raise ValueError("NDCG@5 requires exactly five finite relevance ratings.")
     discounts = np.log2(np.arange(2, 7, dtype=float))
-    gains = np.power(2.0, values) - 1.0
+    gains = np.power(2.0, values - 1.0) - 1.0
     dcg = float(np.sum(gains / discounts))
     ideal_gains = np.sort(gains)[::-1]
     idcg = float(np.sum(ideal_gains / discounts))
@@ -234,7 +234,7 @@ def _write_markdown_report(
             "- This is a small, voluntary convenience-sample pilot. Five participants are a pilot minimum, not a sample that supports population-wide conclusions.",
             "- Participants rated only the restaurants shown in the compared top-five lists. Unshown catalog items were not judged.",
             "- Recall@5 is pooled-judgment recall over unique relevant restaurants found in the two displayed lists. It is not recall over the full catalog.",
-            "- Relevance is operationalized as a participant rating at or above the configured threshold for Precision@5. NDCG@5 uses graded gains of 2^rating - 1.",
+            "- Relevance is operationalized as a participant rating at or above the configured threshold for Precision@5. NDCG@5 uses graded gains of 2^(rating - 1) - 1.",
             "- Shared restaurants appearing in both lists must receive the same rating in both rows. The analyzer checks this.",
             "- Results are descriptive. No hypothesis tests, causal claims, conversion claims, or population-representativeness claims are made.",
             "- Do not publish raw response files, participant codes, or the private study key.",

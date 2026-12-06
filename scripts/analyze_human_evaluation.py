@@ -354,7 +354,7 @@ def analyze_human_evaluation(
         if set(group["blind_list_label"]) != LIST_LABELS:
             raise ValueError("Each comparison must contain both blind lists A and B.")
 
-        for label, label_group in group.groupby("blind_list_label", sort=True):
+        for _label, label_group in group.groupby("blind_list_label", sort=True):
             ranks = sorted(label_group["restaurant_rank_numeric"].astype(int).tolist())
             if ranks != [1, 2, 3, 4, 5]:
                 raise ValueError(

@@ -22,8 +22,11 @@ limitations that cannot be honestly resolved from the supplied catalog alone.
 - The presentation refresh script uses the approved balanced-cue benchmark
   snapshot from main-branch CI run 62 (commit d834a3c8f2f78998c4cfa13cd73c0c7a500e3dfd).
   The PR workflow regenerates and uploads an 11-slide deck with its own workflow-run metadata.
-- A privacy-preserving response analyzer is available for a future genuine human study;
-  it validates consent and response structure and publishes aggregate-only summaries.
+- A blinded human-study packet generator prepares randomized A/B top-five lists and
+  writes the engine mapping to a separate facilitator-only key. The response analyzer
+  validates explicit consent and computes Precision@5, pooled-judgment Recall@5,
+  NDCG@5, pairwise preferences, and participant-cluster bootstrap confidence intervals.
+  No participant responses have been collected or generated; the study remains unrun.
 
 ## Prerequisites before public production use
 

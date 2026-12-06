@@ -33,7 +33,9 @@ limitations that cannot be honestly resolved from the supplied catalog alone.
 4. Configure RESTAURANT_ARTIFACT_SIGNING_KEY in both the trusted artifact-builder
    environment and the serving environment. Use a randomly generated value of at least
    32 bytes; never commit it. Set RESTAURANT_ARTIFACT_REQUIRE_SIGNATURE=1 in the
-   serving environment once all deployed artifacts are signed.
+   serving environment once all deployed artifacts are authenticated. For stronger
+   separation between builder and runtime, replace the shared-key MAC with an asymmetric
+   signing scheme whose private key never reaches the serving process.
 5. Configure PostgreSQL with backups, least-privilege credentials, TLS, retention rules,
    and monitoring before collecting durable feedback.
 6. Add centralized logs, traces, service metrics, alerting, deploy/rollback automation,

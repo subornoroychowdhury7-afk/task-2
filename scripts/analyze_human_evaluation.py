@@ -78,8 +78,8 @@ def analyze_human_evaluation(csv_path: str | Path) -> dict[str, Any]:
     data["restaurant_id_numeric"] = pd.to_numeric(data["restaurant_id"], errors="coerce")
     if data["restaurant_rank_numeric"].isna().any() or (data["restaurant_rank_numeric"] < 1).any():
         raise ValueError("restaurant_rank must contain positive integers.")
-    if (data["restaurant_rank_numeric"] % 1 != 0).any():
-        raise ValueError("restaurant_rank must contain positive integers.")
+    if (data["restaurant_rank_numeric"] % 1 != 0).any() or (data["restaurant_rank_numeric"] > 5).any():
+        raise ValueError("restaurant_rank must be an integer from 1 through 5.")
     if data["restaurant_id_numeric"].isna().any() or (data["restaurant_id_numeric"] < 1).any():
         raise ValueError("restaurant_id must contain positive numeric IDs.")
     if (data["restaurant_id_numeric"] % 1 != 0).any():
@@ -135,6 +135,8 @@ def analyze_human_evaluation(csv_path: str | Path) -> dict[str, Any]:
 
     preference_rows: list[dict[str, Any]] = []
     for key, group in data.groupby(COMPARISON_KEYS, sort=True, dropna=False):
+        if set(group["blind_list_label"]) != {"A", "B"}:
+            raise ValueError("Each comparison must contain ratings for both blind lists A and B.")
         preferences = group["list_preference_A_B_tie"].astype(str).str.strip().str.casefold()
         preferences = preferences[preferences.ne("")]
         if len(preferences) != 1:

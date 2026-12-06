@@ -141,7 +141,11 @@ def test_incomplete_relevance_ratings_are_reported_but_excluded_from_ranking_met
     assert result["summary"]["complete_comparison_count"] == 0
     assert result["summary"]["incomplete_comparison_count"] == 1
     assert result["strategy_summary"].empty
-    assert result["pairwise_summary"].iloc[0]["strategy_a_wins"] == 1
+    pair = result["pairwise_summary"].iloc[0]
+    assert pair["strategy_a"] == "keras"
+    assert pair["strategy_b"] == "sklearn"
+    assert pair["strategy_a_wins"] == 0
+    assert pair["strategy_b_wins"] == 1
 
 
 def test_duplicate_ranks_are_rejected(tmp_path) -> None:

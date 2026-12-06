@@ -1,1 +1,1 @@
-participant_code,consent_confirmed,task_id,query_id,strategy_pair,blind_list_label,restaurant_rank,restaurant_id,relevance_rating_1_to_5,list_preference_A_B_tie
+participant_code,consent_confirmed,study_date,task_id,query_id,blind_list_label,restaurant_rank,restaurant_id,relevance_rating_1_to_5,list_preference_A_B_tie

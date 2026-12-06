@@ -135,7 +135,7 @@ Outputs are aggregate-only: `summary.json`, `strategy_summary.csv`, `per_task_su
 - **Precision@5:** fraction of the displayed five restaurants rated 4 or 5 by default.
 - **Pooled-judgment Recall@5:** unique relevant restaurants in one list divided by unique relevant restaurants judged across the two lists shown for that participant/scenario. This is not full-catalog recall.
 - **NDCG@5:** graded relevance using gain `2^(rating - 1) - 1` and rank discount.
-- **Pairwise preference:** A wins, B wins, and ties; A win rate is also reported with ties excluded.
+- **Pairwise preference:** wins and ties by canonicalized strategy pair; randomized A/B votes are mapped back to model names before aggregation.
 - **95% confidence intervals:** percentile bootstrap resampling participant-level means as clusters. They are descriptive uncertainty ranges, not hypothesis tests.
 
 Five participants are a pilot minimum, not a representative sample. Report actual participant and comparison counts, date range, missing ratings, completeness, and limitations. Do not make population-level, causal, conversion, or customer-satisfaction claims from a small convenience sample. Keep response files and the unblinding key private; common private paths are excluded in `.gitignore`.

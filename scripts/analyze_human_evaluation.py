@@ -208,7 +208,7 @@ def _write_markdown_report(
             "",
             "## Direct pairwise preferences",
             "",
-            "| Strategy A | Strategy B | A wins | B wins | Ties | A win rate (95% CI, ties excluded) | Tie rate (95% CI) |",
+            "| Canonical strategy 1 | Canonical strategy 2 | Strategy 1 wins | Strategy 2 wins | Ties | Strategy 1 win rate (95% CI, ties excluded) | Tie rate (95% CI) |",
             "|---|---|---:|---:|---:|---:|---:|",
         ]
     )
@@ -236,7 +236,7 @@ def _write_markdown_report(
             "- Recall@5 is pooled-judgment recall over unique relevant restaurants found in the two displayed lists. It is not recall over the full catalog.",
             "- Relevance is operationalized as a participant rating at or above the configured threshold for Precision@5. NDCG@5 uses graded gains of 2^(rating - 1) - 1.",
             "- Shared restaurants appearing in both lists must receive the same rating in both rows. The analyzer checks this.",
-            "- Pairwise wins are aggregated by canonical model pair after unblinding; randomized participant-facing A/B orientation is mapped back to strategy names.",
+            "- Pairwise wins are aggregated by canonical model pair after unblinding; randomized participant-facing A/B orientation is mapped back to strategy names. The report's canonical strategy 1/2 labels are not the participant-facing A/B labels.",
             "- Results are descriptive. No hypothesis tests, causal claims, conversion claims, or population-representativeness claims are made.",
             "- Do not publish raw response files, participant codes, or the private study key.",
             "",
@@ -463,6 +463,7 @@ def analyze_human_evaluation(
                     "list_count": int(len(group)),
                     "participant_count": int(group["participant_code"].nunique()),
                     "relevance_mean": float(group["relevance_mean"].mean()),
+                    "relevance_median": float(group["relevance_mean"].median()),
                     "precision_at_5_mean": float(group["precision_at_5"].mean()),
                     "pooled_judgment_recall_at_5_mean": float(group["pooled_judgment_recall_at_5"].mean()),
                     "ndcg_at_5_mean": float(group["ndcg_at_5"].mean()),
@@ -550,7 +551,7 @@ def analyze_human_evaluation(
                 "unique relevant restaurant IDs in one list divided by unique relevant restaurant IDs "
                 "judged across the two displayed lists for the same participant/query"
             ),
-            "ndcg_at_5": "graded NDCG with gain 2**rating - 1",
+            "ndcg_at_5": "graded NDCG with gain 2**(rating - 1) - 1; rating 1 has zero gain",
         },
         "confidence_intervals": (
             "95% percentile bootstrap intervals resampling participant-level means; not significance tests"

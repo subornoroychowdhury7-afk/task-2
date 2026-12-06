@@ -420,14 +420,14 @@ def analyze_human_evaluation(
         else:
             incomplete_comparison_count += 1
 
-    if not list_metric_rows:
-        raise ValueError(
-            "No comparison contains complete relevance ratings for both top-five lists; "
-            "ranking metrics cannot be calculated."
-        )
-
     preference_df = pd.DataFrame(preference_rows)
-    list_metrics_df = pd.DataFrame(list_metric_rows)
+    list_metrics_df = pd.DataFrame(
+        list_metric_rows,
+        columns=[
+            "strategy", "participant_code", "task_id", "relevance_mean",
+            "precision_at_5", "pooled_judgment_recall_at_5", "ndcg_at_5", "rating_count",
+        ],
+    )
 
     def summarize_lists(frame: pd.DataFrame, group_columns: list[str], seed_offset: int) -> pd.DataFrame:
         rows: list[dict[str, Any]] = []

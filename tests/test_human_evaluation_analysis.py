@@ -3,7 +3,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from scripts.analyze_human_evaluation import analyze_human_evaluation
+from scripts.analyze_human_evaluation import _ndcg_at_5, analyze_human_evaluation
 from scripts.prepare_human_evaluation import STRATEGY_PAIRS, prepare_study
 
 
@@ -255,3 +255,8 @@ def test_packet_generator_refuses_to_overwrite_nonempty_directory(tmp_path, monk
 
     with pytest.raises(FileExistsError, match="Refusing to overwrite"):
         prepare_study(output_dir=output, artifacts_dir=tmp_path / "artifacts", participants=5)
+
+
+def test_ndcg_assigns_zero_gain_to_not_relevant_rating() -> None:
+    assert pd.isna(_ndcg_at_5(pd.Series([1, 1, 1, 1, 1]).to_numpy(dtype=float)))
+    assert _ndcg_at_5(pd.Series([5, 4, 3, 2, 1]).to_numpy(dtype=float)) == pytest.approx(1.0)

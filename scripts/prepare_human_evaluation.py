@@ -257,7 +257,7 @@ def prepare_study(
         "",
         "1. Keep this directory private. Never share study_key.csv or facilitator_manifest.csv with participants.",
         "2. Give each volunteer only their matching file under participants/ and the participant instructions.",
-        "3. Obtain explicit informed consent before recording any ratings. A blank consent field means no consent.",
+        "3. Obtain explicit informed consent before recording any ratings. Record the same consent value on every row for that participant: true only after explicit agreement; false or blank otherwise.",
         "4. Ask participants to rate every restaurant from 1 (not relevant) to 5 (highly relevant).",
         "5. Ask which complete list is more useful overall: A, B, or tie. Enter this value once per query/comparison only.",
         "6. If shared_across_lists is true, the same restaurant appears in both lists; enter the same relevance rating in both rows.",
@@ -277,7 +277,7 @@ def prepare_study(
         "- If the same restaurant appears in both lists, it is marked shared_across_lists; give it the same rating in both rows.\n"
         "- Prices are shown in the restaurant's local currency. Estimated prices are explicitly marked.\n"
         "- Participation is voluntary. Do not enter your name, contact details, or other identifying information in the response file.\n"
-        "- Leave consent_confirmed blank unless you have read the study explanation and explicitly agreed to participate.\n"
+        "- Record the same consent_confirmed value on every row in your packet. Use true only after reading the study explanation and explicitly agreeing to participate; otherwise leave it blank.\n"
         "- Record the study date in YYYY-MM-DD format.\n\n"
         "The study is a small pilot. There are no right or wrong ratings; please use your own judgment.\n",
         encoding="utf-8",

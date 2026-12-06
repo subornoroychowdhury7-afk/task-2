@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import tempfile
 from pathlib import Path
 
@@ -211,10 +212,22 @@ def refresh_presentation(source: Path, output: Path) -> None:
               "▸ Train-fit controls: statistical preprocessing and encoders fit on train only; strict observed-cost budget default.\n"
               "▸ Candidate fairness: identical country-scoped Protocol B pools and separate name-group-disjoint validation.\n"
               "▸ Security: payload validation, XSS-safe DOM, optional API bearer token/rate limit, checksums and optional HMAC manifest signature.", 12)
+    run_number = os.environ.get("GITHUB_RUN_NUMBER")
+    commit_sha = os.environ.get("GITHUB_SHA", "")
+    if run_number:
+        ci_evidence = (
+            f"▸ CI evidence: GitHub Actions run #{run_number} ({commit_sha[:7]}) generated this deck "
+            "after Ruff, tests/coverage, artifact verification and full notebook execution. See the workflow run for its final status."
+        )
+    else:
+        ci_evidence = (
+            "▸ CI evidence: base main run #62 passed 41 tests, 88.91% coverage and 8/8 notebook cells. "
+            "Run the PR workflow after any code or metric changes."
+        )
     _set_text(_text_shape(slide, "TextBox 11"),
-              "▸ Default engine: Scikit-Learn leads the Protocol A preference-rule proxy (97.1% cuisine hit; 0.9733 proxy NDCG). This is not user satisfaction.\n"
-              "▸ Protocol B: Keras has the highest co-occurring twin rate in this restricted 60-query sample; other models trade off cue match and withheld-cuisine recall.\n"
-              "▸ CI evidence: main base run #62 passed 41 tests, 88.91% coverage and 8/8 notebook cells. Recheck this branch PR CI before merge.", 11)
+              "▸ Default engine: Scikit-Learn leads the Protocol A preference-rule proxy (97.1% cuisine hit; 0.9733 proxy NDCG). This is not user satisfaction.\\n"
+              "▸ Protocol B: Keras has the highest co-occurring twin rate in this restricted 60-query sample; other models trade off cue match and withheld-cuisine recall.\\n"
+              + ci_evidence, 11)
     _set_text(_text_shape(slide, "TextBox 15"),
               "▸ No click/order/relevance logs; the human study is not yet conducted.\n"
               "▸ No final untouched test set; Protocol B is a validation-partition proxy.\n"

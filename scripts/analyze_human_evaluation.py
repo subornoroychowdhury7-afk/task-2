@@ -254,11 +254,15 @@ def analyze_human_evaluation(
         raise ValueError(f"Response CSV is missing required columns: {sorted(missing_columns)}.")
 
     consent_values = raw["consent_confirmed"].astype(str).str.strip().str.casefold()
-    allowed_consent = {"true", "1", "yes", "false", "0", "no"}
+    allowed_consent = {"true", "1", "yes", "false", "0", "no", ""}
     invalid_consent = ~consent_values.isin(allowed_consent)
     if invalid_consent.any():
-        raise ValueError("consent_confirmed must be true/false, yes/no, or 1/0.")
-    consented_mask = consent_values.isin({"true", "1", "yes"})
+        raise ValueError("consent_confirmed must be true/false, yes/no, 1/0, or blank.")
+    normalized_consent = consent_values.isin({"true", "1", "yes"})
+    consent_by_participant = raw.assign(_consented=normalized_consent).groupby("participant_code")["_consented"].nunique()
+    if (consent_by_participant > 1).any():
+        raise ValueError("Consent status must be consistent across every row for a participant.")
+    consented_mask = normalized_consent
     excluded_unconsented_rows = int((~consented_mask).sum())
     data = raw.loc[consented_mask].copy()
     if data.empty:

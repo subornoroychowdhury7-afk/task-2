@@ -69,7 +69,10 @@ API_SCHEMA_DOCS: dict[str, Any] = {
                 "200": {"meta": "dict", "recommendations": "list[dict]"},
                 "400": "Malformed JSON, invalid field types, string booleans, or validation error",
                 "413": f"Request Content-Length exceeds {MAX_REQUEST_BYTES} bytes",
+                "401": "Missing or invalid bearer token when API_TOKEN is configured",
+                "413": f"Request Content-Length exceeds {MAX_REQUEST_BYTES} bytes",
                 "415": "Unsupported Content-Type (expected application/json)",
+                "429": "Per-process rate limit exceeded",
             },
         },
         "POST /api/similar": {
@@ -484,9 +487,22 @@ def make_handler(system: RestaurantRecommenderSystem, max_request_bytes: int = M
                 elif self.path == "/api/docs":
                     self._send_json(200, API_SCHEMA_DOCS)
                 elif self.path == "/" or self.path.startswith("/?"):
+                    if api_protector.token is not None:
+                        self._send_json(
+                            404,
+                            {"error": "Interactive browser UI is disabled when bearer authentication is enabled. Use an API client with Authorization: Bearer."},
+                        )
+                        return
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("X-Frame-Options", "DENY")
+                    self.send_header("Referrer-Policy", "no-referrer")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header(
+                        "Content-Security-Policy",
+                        "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+                    )
                     self.send_header("Content-Length", str(len(page_html)))
                     self.end_headers()
                     self.wfile.write(page_html)

@@ -1,6 +1,6 @@
 """Content-Based Restaurant Recommendation System (Task 2 — Cognifyz ML).
 
-Provides a strictly two-stage, leakage-free preprocessing & ML pipeline:
+Provides fit-safe, two-stage preprocessing and recommendation modelling. Statistical transformations and encoders are fitted on the training partition; a normal stratified item split can still share heuristic restaurant-name groups across partitions.
   Stage 1 (Deterministic row-level cleaning): UTF-8 artifact fixes, anomaly/missingness
       indicators (distinguishing 497 both-zero vs. 2 partially-zero GPS records),
       cuisine tag cleaning, canonical brand heuristics, and fixed-scale price tiering.
@@ -1361,7 +1361,7 @@ def _build_neural_models(
 
 
 class RestaurantRecommenderSystem:
-    """Unified, leakage-free multi-model content-based restaurant recommender."""
+    """Unified, fit-safe multi-model content-based restaurant recommender."""
 
     def __init__(
         self,

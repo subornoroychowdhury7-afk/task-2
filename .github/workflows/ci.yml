@@ -49,7 +49,7 @@ jobs:
 
       - name: Run pytest suite with coverage gate
         run: |
-          pytest -v --cov=restaurant_recommender --cov=demo_app --cov=feedback_store --cov-report=term-missing --cov-fail-under=80
+          pytest -v --cov=restaurant_recommender --cov=demo_app --cov=feedback_store --cov=api_protection --cov=artifact_signing --cov-report=term-missing --cov-fail-under=80
 
       - name: Execute Jupyter notebook end-to-end and verify zero errors
         run: |

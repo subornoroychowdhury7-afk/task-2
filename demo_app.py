@@ -13,10 +13,12 @@ import argparse
 import html
 import json
 import logging
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from api_protection import ApiProtector, is_loopback_host
 from restaurant_recommender import (
     COUNTRY_CODE_MAP,
     CURRENCY_ALIASES,
@@ -430,6 +432,7 @@ def make_handler(system: RestaurantRecommenderSystem, max_request_bytes: int = M
     assert system.df is not None
     cities = sorted(system.df["City_Clean"].unique().tolist())
     page_html = build_demo_html(cities).encode("utf-8")
+    api_protector = ApiProtector.from_env()
 
     class Handler(BaseHTTPRequestHandler):
         def _send_json(self, status: int, obj: dict[str, Any]) -> None:
@@ -437,6 +440,7 @@ def make_handler(system: RestaurantRecommenderSystem, max_request_bytes: int = M
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -497,6 +501,14 @@ def make_handler(system: RestaurantRecommenderSystem, max_request_bytes: int = M
                 if self.path not in {"/api/recommend", "/api/similar"}:
                     self._send_json(404, {"error": f"Unknown route: {self.path}"})
                     return
+                protection_status, protection_body = api_protector.authorize(
+                    self.headers.get("Authorization"),
+                    self.client_address[0],
+                )
+                if protection_status != 200:
+                    self._send_json(protection_status, protection_body)
+                    return
+                self.connection.settimeout(10.0)
                 read_status, parsed_or_err = self._read_json_body()
                 if read_status != 200:
                     self._send_json(read_status, parsed_or_err)
@@ -507,6 +519,8 @@ def make_handler(system: RestaurantRecommenderSystem, max_request_bytes: int = M
                 else:
                     code, resp = handle_similar_payload(system, parsed_or_err)
                 self._send_json(code, resp)
+            except TimeoutError:
+                self._send_json(408, {"error": "Request body timed out."})
             except Exception as exc:  # noqa: BLE001 — controlled server error boundary
                 logger.exception("Unhandled POST error")
                 self._send_json(500, {"error": f"Internal server error: {type(exc).__name__}"})
@@ -523,7 +537,23 @@ if __name__ == "__main__":
     parser.add_argument("--artifacts", type=str, default=None, help="Load verified serialized artifact directory")
     parser.add_argument("--epochs", type=int, default=15, help="Epochs if fitting from scratch")
     parser.add_argument("--port", type=int, default=8000, help="HTTP server port")
+    parser.add_argument(
+        "--host",
+        type=str,
+        default=os.environ.get("RESTAURANT_API_HOST", "127.0.0.1"),
+        help="Bind address (non-loopback requires bearer token and declared TLS proxy termination)",
+    )
     args = parser.parse_args()
+
+    api_token = os.environ.get("RESTAURANT_API_TOKEN")
+    if not is_loopback_host(args.host):
+        if not api_token or len(api_token.encode("utf-8")) < 32:
+            parser.error("Non-loopback binding requires RESTAURANT_API_TOKEN with at least 32 bytes.")
+        if os.environ.get("RESTAURANT_API_TLS_TERMINATED") != "1":
+            parser.error(
+                "Non-loopback binding requires RESTAURANT_API_TLS_TERMINATED=1 after "
+                "configuring a TLS-terminating reverse proxy. This server does not provide HTTPS."
+            )
 
     art_path = Path(args.artifacts) if args.artifacts else None
     if art_path and (art_path / "metadata.json").exists():
@@ -531,6 +561,6 @@ if __name__ == "__main__":
     else:
         rec = RestaurantRecommenderSystem(random_state=42).fit(epochs=args.epochs)
 
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(rec))
-    print(f"Serving Task 2 Demo UI & API on http://127.0.0.1:{args.port}")
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(rec))
+    print(f"Serving Task 2 Demo UI & API on http://{args.host}:{args.port}")
     server.serve_forever()

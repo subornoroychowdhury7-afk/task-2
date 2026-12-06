@@ -11,8 +11,9 @@ limitations that cannot be honestly resolved from the supplied catalog alone.
   that separate cold-start condition.
 - Budget queries for country code 162 are rejected until the Philippines / Botswana
   Pula source-data conflict is resolved from authoritative provenance.
-- Artifact loading can verify an HMAC-SHA256 signature from an out-of-band secret before
-  deserializing joblib/pickle files. SHA-256 file checksums remain enabled.
+- Artifact loading can verify an HMAC-SHA256 message-authentication code (MAC) from an
+  out-of-band shared secret before deserializing joblib/pickle files. This is shared-key
+  authentication, not an asymmetric public-key signature. SHA-256 checksums remain enabled.
 - The demo HTTP API has bearer-token authentication when configured, a per-process
   sliding-window rate limit, a loopback-only default bind, and an explicit guard against
   non-loopback binding without a token and declared TLS termination.

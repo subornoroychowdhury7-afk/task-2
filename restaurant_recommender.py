@@ -1,6 +1,6 @@
 """Content-Based Restaurant Recommendation System (Task 2 — Cognifyz ML).
 
-Provides a strictly two-stage, leakage-free preprocessing & ML pipeline:
+Provides fit-safe, two-stage preprocessing and recommendation modelling. Statistical transformations and encoders are fitted on the training partition; a normal stratified item split can still share heuristic restaurant-name groups across partitions.
   Stage 1 (Deterministic row-level cleaning): UTF-8 artifact fixes, anomaly/missingness
       indicators (distinguishing 497 both-zero vs. 2 partially-zero GPS records),
       cuisine tag cleaning, canonical brand heuristics, and fixed-scale price tiering.
@@ -56,6 +56,8 @@ from sklearn.metrics.pairwise import cosine_similarity
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import MinMaxScaler, OneHotEncoder
+
+from artifact_signing import verify_manifest_signature
 
 logger = logging.getLogger(__name__)
 
@@ -869,6 +871,17 @@ def validate_preferences(prefs: UserPreferences) -> None:
             f"Unsupported country_code {prefs.country_code}. Supported dataset codes: {sorted(COUNTRY_CODE_MAP)}."
         )
 
+    # Source audit: code 162 maps to the Philippines, but all 22 source rows
+    # carry the label Botswana Pula(P). Until authoritative provenance resolves
+    # this conflict, do not claim that a numeric max_cost is denominated correctly.
+    if prefs.max_cost is not None and prefs.country_code == 162:
+        raise ValueError(
+            "Monetary budget filtering is disabled for country_code=162: "
+            "the country map identifies the Philippines but the source catalog "
+            "labels all 22 records as Botswana Pula(P). Verify the source currency "
+            "from an authoritative source before enabling budgets for this market."
+        )
+
     if prefs.city is not None:
         if not isinstance(prefs.city, str):
             raise ValueError(f"city must be a string or None, got {type(prefs.city).__name__}.")
@@ -1348,7 +1361,7 @@ def _build_neural_models(
 
 
 class RestaurantRecommenderSystem:
-    """Unified, leakage-free multi-model content-based restaurant recommender."""
+    """Unified, fit-safe multi-model content-based restaurant recommender."""
 
     def __init__(
         self,
@@ -2333,6 +2346,20 @@ class RestaurantRecommenderSystem:
                 raise ValueError(
                     f"Checksum mismatch for '{fname}': expected {expected_sha}, got {actual_sha}."
                 )
+
+        # Optional authenticity check, performed before any pickle/joblib deserialization.
+        signing_key = os.environ.get("RESTAURANT_ARTIFACT_SIGNING_KEY")
+        require_signature = os.environ.get("RESTAURANT_ARTIFACT_REQUIRE_SIGNATURE", "").strip().lower() in {
+            "1", "true", "yes"
+        }
+        has_signature = "signature" in meta
+        if signing_key:
+            verify_manifest_signature(meta, signing_key)
+        elif require_signature or has_signature:
+            raise ValueError(
+                "Artifact manifest signature verification is required, but "
+                "RESTAURANT_ARTIFACT_SIGNING_KEY is not configured."
+            )
 
         bundle = joblib.load(art / "sklearn_pipeline.joblib")
         if bundle.get("artifact_version") != ARTIFACT_SCHEMA_VERSION:

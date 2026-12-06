@@ -29,7 +29,7 @@ jobs:
 
       - name: Run Ruff static analysis
         run: |
-          ruff check restaurant_recommender.py demo_app.py streamlit_app.py feedback_store.py scripts tests
+          ruff check restaurant_recommender.py demo_app.py streamlit_app.py feedback_store.py api_protection.py artifact_signing.py scripts tests
 
       - name: Verify dataset SHA-256 checksum
         run: |
@@ -49,7 +49,7 @@ jobs:
 
       - name: Run pytest suite with coverage gate
         run: |
-          pytest -v --cov=restaurant_recommender --cov=demo_app --cov=feedback_store --cov-report=term-missing --cov-fail-under=80
+          pytest -v --cov=restaurant_recommender --cov=demo_app --cov=feedback_store --cov=api_protection --cov=artifact_signing --cov-report=term-missing --cov-fail-under=80
 
       - name: Execute Jupyter notebook end-to-end and verify zero errors
         run: |
@@ -83,5 +83,26 @@ jobs:
         with:
           name: task2-executed-notebook
           path: /tmp/executed_task2.ipynb
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Regenerate presentation using the approved balanced-cue evidence snapshot
+        run: |
+          python scripts/refresh_presentation.py --input Task_2_Restaurant_Recommendation_Presentation.pptx --output /tmp/Task_2_Restaurant_Recommendation_Presentation_UPDATED.pptx
+          python - <<'PY'
+          from pptx import Presentation
+          from pathlib import Path
+          path = Path("/tmp/Task_2_Restaurant_Recommendation_Presentation_UPDATED.pptx")
+          presentation = Presentation(path)
+          assert len(presentation.slides) == 11, f"Expected 11 slides, got {len(presentation.slides)}"
+          assert path.stat().st_size > 100_000, "Updated presentation appears unexpectedly small"
+          print(f"Updated presentation verified: {len(presentation.slides)} slides, {path.stat().st_size:,} bytes")
+          PY
+
+      - name: Upload updated presentation evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: task2-updated-presentation
+          path: /tmp/Task_2_Restaurant_Recommendation_Presentation_UPDATED.pptx
           if-no-files-found: error
           retention-days: 30

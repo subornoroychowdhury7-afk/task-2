@@ -1,4 +1,7 @@
 # Virtual environment & caches
+.env
+.env.*
+!.env.example
 .venv/
 __pycache__/
 *.py[cod]
@@ -8,6 +11,8 @@ coverage.xml
 .ipynb_checkpoints/
 .keras_cache/
 artifacts/
+artifact-signing-secret.txt
+*.pem
 feedback.sqlite3
 *.sqlite3-journal
 *.sqlite3-wal

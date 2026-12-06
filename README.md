@@ -35,6 +35,7 @@ A fit-safe, leakage-controlled **content-based restaurant recommendation ML prot
 | [`DATA_AUDIT_REPORT.md`](DATA_AUDIT_REPORT.md) | Raw 9,551 × 21 field audit, numeric-domain checks, GPS sentinel counts, encoding artifacts, and documented currency-data limitations for the committed dataset checksum. |
 | [`Task_2_Restaurant_Recommendation_Presentation.pptx`](Task_2_Restaurant_Recommendation_Presentation.pptx) | Source 11-slide deck. CI regenerates a synchronized version from the approved balanced-cue evidence snapshot and uploads it as the `task2-updated-presentation` workflow artifact. |
 | [`scripts/refresh_presentation.py`](scripts/refresh_presentation.py) | Reproducible deck refresh for Protocol A/B metrics, brand-disjoint results, schema 2.2, and evaluation caveats. |
+| [`scripts/analyze_human_evaluation.py`](scripts/analyze_human_evaluation.py) | Validates real consented response CSVs and writes aggregate-only relevance and pairwise comparison summaries; never creates synthetic responses. |
 | [`tests/`](tests/) | Automated tests for evaluation, API security, artifact signatures, fail-closed currency handling, feedback storage, recommendation behavior, and Streamlit preference combinations. |
 | [`PRODUCTION_READINESS.md`](PRODUCTION_READINESS.md) | Implemented safeguards, production deployment prerequisites, and evaluation limitations that require real evidence. |
 | [`HUMAN_EVALUATION_PROTOCOL.md`](HUMAN_EVALUATION_PROTOCOL.md) / [`human_evaluation_template.csv`](human_evaluation_template.csv) | Voluntary, privacy-conscious human evaluation protocol and blank response template; no participant responses are fabricated or committed. |
@@ -87,6 +88,20 @@ To rebuild the bundle after changing the model or dataset, run this once during 
 python scripts/build_artifacts.py --output artifacts --epochs 15 --seed 42
 ```
 For a bundle stored elsewhere, set `RESTAURANT_RECOMMENDER_ARTIFACT_DIR` to its directory before launching Streamlit. Load only bundles from trusted storage because the existing loader deserializes Python model files. The app reports an actionable error if the bundle is missing or its integrity check fails. Streamlit Community Cloud should use the repository, `main` branch, `streamlit_app.py` entry point, and the pinned root `requirements.txt`.
+
+---
+
+## Human Evaluation (when real responses have been collected)
+
+No human study has been conducted or is represented in this repository. The voluntary protocol, blank template, and response-analysis utility are provided to make a real study reproducible. Keep raw responses private and use only consented data.
+
+After the study is completed, follow the exact CSV field conventions in `HUMAN_EVALUATION_PROTOCOL.md` and run:
+
+```bash
+python scripts/analyze_human_evaluation.py path/to/private_responses.csv --output-dir reports/human_evaluation
+```
+
+The tool validates consent and response structure, then writes aggregate-only summaries without participant codes. It does not calculate significance tests or turn a small convenience sample into population-level evidence.
 
 ---
 

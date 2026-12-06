@@ -19,8 +19,11 @@ limitations that cannot be honestly resolved from the supplied catalog alone.
   non-loopback binding without a token and declared TLS termination.
 - Feedback can be stored in PostgreSQL when RESTAURANT_RECOMMENDER_DATABASE_URL is
   configured; SQLite remains a local-development fallback.
-- The presentation and benchmark summaries are being synchronized to main-branch
-  CI run 62 (commit d834a3c8f2f78998c4cfa13cd73c0c7a500e3dfd).
+- The presentation refresh script uses the approved balanced-cue benchmark
+  snapshot from main-branch CI run 62 (commit d834a3c8f2f78998c4cfa13cd73c0c7a500e3dfd).
+  The PR workflow regenerates and uploads an 11-slide deck with its own workflow-run metadata.
+- A privacy-preserving response analyzer is available for a future genuine human study;
+  it validates consent and response structure and publishes aggregate-only summaries.
 
 ## Prerequisites before public production use
 

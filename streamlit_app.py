@@ -14,7 +14,12 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
 from demo_app import handle_recommend_payload  # noqa: E402
-from feedback_store import FEEDBACK_VALUES, resolve_feedback_db_path, save_feedback  # noqa: E402
+from feedback_store import (
+    FEEDBACK_VALUES,
+    feedback_storage_mode,
+    resolve_feedback_db_path,
+    save_feedback,
+)  # noqa: E402
 from restaurant_recommender import (  # noqa: E402
     COUNTRY_CODE_MAP,
     RANKING_STRATEGIES,
@@ -495,9 +500,10 @@ def main() -> None:
         st.subheader("Optional recommendation feedback")
         st.caption(
             "Feedback is linked to this query and restaurant, with no name, email, or account ID. "
-            "It is not used to rank or train models. SQLite storage is local; Streamlit Cloud may "
-            "reset local files when the app restarts. Configure "
-            "RESTAURANT_RECOMMENDER_FEEDBACK_DB for a suitable mounted persistent path."
+            "It is currently audit-only and does not change rankings or train models. "
+            f"Storage mode: {feedback_storage_mode()}. For durable hosted storage, install "
+            "requirements-postgres.txt and configure RESTAURANT_RECOMMENDER_DATABASE_URL "
+            "with a managed PostgreSQL connection string stored in the host secret manager."
         )
         st.code(f"Query ID: {last_query['query_id']}", language="text")
         recommendation_options = list(range(len(last_query["recommendations"])))

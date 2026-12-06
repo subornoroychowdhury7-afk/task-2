@@ -72,10 +72,10 @@ def test_analyzer_unblinds_from_private_key_and_calculates_metrics(tmp_path) -> 
     assert strategy.loc["sklearn", "relevance_mean_ci95"] == ""
 
     pair = result["pairwise_summary"].iloc[0]
-    assert pair["strategy_a"] == "sklearn"
-    assert pair["strategy_b"] == "keras"
-    assert pair["strategy_a_wins"] == 1
-    assert pair["strategy_b_wins"] == 0
+    assert pair["strategy_a"] == "keras"
+    assert pair["strategy_b"] == "sklearn"
+    assert pair["strategy_a_wins"] == 0
+    assert pair["strategy_b_wins"] == 1
     assert pair["ties"] == 0
 
     assert "participant_code" not in result["strategy_summary"].columns
@@ -260,3 +260,31 @@ def test_packet_generator_refuses_to_overwrite_nonempty_directory(tmp_path, monk
 def test_ndcg_assigns_zero_gain_to_not_relevant_rating() -> None:
     assert pd.isna(_ndcg_at_5(pd.Series([1, 1, 1, 1, 1]).to_numpy(dtype=float)))
     assert _ndcg_at_5(pd.Series([5, 4, 3, 2, 1]).to_numpy(dtype=float)) == pytest.approx(1.0)
+
+
+def test_randomized_blind_orientation_merges_into_one_canonical_pair(tmp_path) -> None:
+    response_path = tmp_path / "responses.csv"
+    key_path = tmp_path / "study_key.csv"
+    first = _response_rows(participant="P001", query="P001-S1")
+    second = _response_rows(participant="P002", query="P002-S1")
+    # P001 sees sklearn as A and prefers A; P002 sees sklearn as B and prefers B.
+    second = [
+        {**row, "list_preference_A_B_tie": ("B" if row["blind_list_label"] == "A" and row["restaurant_rank"] == "1" else "")}
+        for row in second
+    ]
+    pd.DataFrame(first + second).to_csv(response_path, index=False)
+    pd.DataFrame(
+        [
+            {"participant_code": "P001", "task_id": "S1", "query_id": "P001-S1", "strategy_pair": "sklearn|keras"},
+            {"participant_code": "P002", "task_id": "S1", "query_id": "P002-S1", "strategy_pair": "keras|sklearn"},
+        ]
+    ).to_csv(key_path, index=False)
+
+    result = analyze_human_evaluation(response_path, study_key_path=key_path, n_boot=200)
+    assert len(result["pairwise_summary"]) == 1
+    pair = result["pairwise_summary"].iloc[0]
+    assert pair["strategy_a"] == "keras"
+    assert pair["strategy_b"] == "sklearn"
+    assert pair["strategy_a_wins"] == 0
+    assert pair["strategy_b_wins"] == 2
+    assert pair["comparison_count"] == 2

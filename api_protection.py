@@ -58,8 +58,8 @@ class ApiProtector:
         token = os.environ.get("RESTAURANT_API_TOKEN") or None
         return cls(token=token, limit_per_minute=limit)
 
-    def authorize(self, authorization: str | None, client_ip: str) -> tuple[int, dict[str, str]]:
-        """Return (HTTP status, response body); 200 means the request may proceed."""
+    def check_rate_limit(self, client_ip: str) -> tuple[int, dict[str, str]]:
+        """Enforce the bounded sliding-window rate limit for one client IP."""
         now = self.clock()
         with self._lock:
             events = self._events[client_ip]
@@ -75,6 +75,13 @@ class ApiProtector:
                 stale = [ip for ip, queue in self._events.items() if not queue or queue[-1] <= cutoff]
                 for ip in stale:
                     self._events.pop(ip, None)
+        return 200, {}
+
+    def authorize(self, authorization: str | None, client_ip: str) -> tuple[int, dict[str, str]]:
+        """Return (HTTP status, response body); 200 means the request may proceed."""
+        limit_status, limit_body = self.check_rate_limit(client_ip)
+        if limit_status != 200:
+            return limit_status, limit_body
 
         if self.token is not None:
             expected = f"Bearer {self.token}"

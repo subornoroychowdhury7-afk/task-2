@@ -10,7 +10,7 @@ __pycache__/
 coverage.xml
 .ipynb_checkpoints/
 .keras_cache/
-artifacts/
+# artifacts/ is intentionally tracked so Streamlit Community Cloud can serve the prebuilt bundle without training on startup.
 artifact-signing-secret.txt
 *.pem
 feedback.sqlite3

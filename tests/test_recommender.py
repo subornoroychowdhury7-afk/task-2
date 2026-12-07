@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import sqlite3
+import subprocess
 import sys
 import threading
 import urllib.error
@@ -595,6 +597,34 @@ def test_currency_aware_budget_validation_and_filtering(
     assert len(canada) > 0
     assert set(canada["Country_Name"]) == {"Canada"}
 
+    # max_cost + country_code without budget_currency must still resolve country price targets.
+    prefs_no_cur = UserPreferences(max_cost=900, country_code=1, city="New Delhi", strict_city=True)
+    target_price, target_pct = fitted_system.feature_space.resolve_price_targets(prefs_no_cur)
+    assert target_price is not None and target_pct is not None
+    no_cur_recs = fitted_system.recommend(prefs_no_cur, top_k=5, model="sklearn")
+    assert len(no_cur_recs) == 5
+    assert (no_cur_recs["Average Cost for two"] <= 900).all()
+
+    # Budget currency mismatched with country_code must fail even when max_cost is omitted.
+    with pytest.raises(ValueError, match="not present in country_code"):
+        fitted_system.recommend(
+            UserPreferences(cuisines=["Italian"], country_code=1, budget_currency="Pound"),
+            top_k=5,
+            model="sklearn",
+        )
+
+
+def test_city_only_query_infers_country_in_neural_feature_encoding(
+    fitted_system: RestaurantRecommenderSystem,
+) -> None:
+    q_city_only, active = fitted_system.feature_space.encode_query(UserPreferences(city="New Delhi"))
+    q_with_country, _ = fitted_system.feature_space.encode_query(
+        UserPreferences(city="New Delhi", country_code=1)
+    )
+    assert active["location"] is True
+    loc_slice = fitted_system.feature_space.slices_["location"]
+    np.testing.assert_allclose(q_city_only[loc_slice], q_with_country[loc_slice])
+
 
 def test_preference_input_validation() -> None:
     with pytest.raises(ValueError, match="price_range"):
@@ -1027,6 +1057,62 @@ def test_api_validation_security_and_xss_safe_dom(
         server.server_close()
 
 
+def test_http_api_bearer_auth_rate_limit_and_cli_bind_guard(
+    fitted_system: RestaurantRecommenderSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = "s" * 40
+    monkeypatch.setenv("RESTAURANT_API_TOKEN", token)
+    monkeypatch.setenv("RESTAURANT_API_RATE_LIMIT_PER_MINUTE", "4")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(fitted_system))
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # /api/health stays accessible for liveness checks while subject to GET rate limit
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5) as resp:
+            assert resp.status == 200
+
+        # Interactive web UI on / is disabled with HTTP 404 when bearer token auth is enabled
+        with pytest.raises(urllib.error.HTTPError) as exc_ui:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5)
+        assert exc_ui.value.code == 404
+
+        # /api/docs requires bearer token when token is configured -> 401 without token
+        with pytest.raises(urllib.error.HTTPError) as exc_docs:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/api/docs", timeout=5)
+        assert exc_docs.value.code == 401
+
+        # Authenticated POST succeeds (4th request in 1-min window), 5th triggers 429
+        req_ok = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/recommend",
+            data=json.dumps({"cuisines": ["Italian"], "top_k": 2}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_ok, timeout=5) as resp_ok:
+            assert resp_ok.status == 200
+
+        with pytest.raises(urllib.error.HTTPError) as exc_429:
+            urllib.request.urlopen(req_ok, timeout=5)
+        assert exc_429.value.code == 429
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # Non-loopback host bind must reject startup without token + TLS proxy declaration
+    env_no_auth = {k: v for k, v in os.environ.items() if k not in {"RESTAURANT_API_TOKEN", "RESTAURANT_API_TLS_TERMINATED"}}
+    proc = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve().parents[1] / "demo_app.py"), "--host", "0.0.0.0"],
+        capture_output=True,
+        text=True,
+        env=env_no_auth,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "RESTAURANT_API_TOKEN" in proc.stderr
+
+
 def test_notebook_has_valid_structure_and_zero_executed_errors() -> None:
     nb_path = Path(__file__).resolve().parents[1] / "Task_2_Restaurant_Recommendation.ipynb"
     nb = json.loads(nb_path.read_text(encoding="utf-8"))
@@ -1034,5 +1120,6 @@ def test_notebook_has_valid_structure_and_zero_executed_errors() -> None:
     assert len(code_cells) >= 7
     for c in code_cells:
         assert c.get("execution_count") is not None
+        assert len(c.get("outputs", [])) > 0
         errs = [o for o in c.get("outputs", []) if o.get("output_type") == "error"]
         assert errs == []

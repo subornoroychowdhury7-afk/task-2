@@ -474,7 +474,12 @@ def make_handler(system: RestaurantRecommenderSystem, max_request_bytes: int = M
 
         def do_GET(self) -> None:
             try:
+                self.connection.settimeout(10.0)
                 if self.path == "/api/health":
+                    rate_status, rate_body = api_protector.check_rate_limit(self.client_address[0])
+                    if rate_status != 200:
+                        self._send_json(rate_status, rate_body)
+                        return
                     self._send_json(
                         200,
                         {
@@ -484,8 +489,19 @@ def make_handler(system: RestaurantRecommenderSystem, max_request_bytes: int = M
                         },
                     )
                 elif self.path == "/api/docs":
+                    protection_status, protection_body = api_protector.authorize(
+                        self.headers.get("Authorization"),
+                        self.client_address[0],
+                    )
+                    if protection_status != 200:
+                        self._send_json(protection_status, protection_body)
+                        return
                     self._send_json(200, API_SCHEMA_DOCS)
                 elif self.path == "/" or self.path.startswith("/?"):
+                    rate_status, rate_body = api_protector.check_rate_limit(self.client_address[0])
+                    if rate_status != 200:
+                        self._send_json(rate_status, rate_body)
+                        return
                     if api_protector.token is not None:
                         self._send_json(
                             404,

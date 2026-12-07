@@ -11,16 +11,17 @@ from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.util import Pt
 
-# Fixed, auditable values from GitHub Actions run #62 on 2026-12-04.
+# Fixed, auditable values from the freshly executed Task 2 benchmark suite
+# (Python 3.12.9 / scikit-learn 1.9.1 / PyTorch 2.15.0+cpu / Keras 3.15.1 torch backend).
 # Refresh these constants whenever a new validated notebook run is approved.
 MODELS = ["Scikit-Learn", "Simple TF-IDF", "PyTorch", "Keras", "Popularity"]
-PROTOCOL_B_CUE = [0.8398, 0.8398, 0.8148, 0.5731, 0.1364]
-PROTOCOL_B_HIDDEN_RECALL = [0.3986, 0.3514, 0.4403, 0.6194, 0.6861]
-PROTOCOL_B_TWIN = [0.1674, 0.1640, 0.1624, 0.1774, 0.0574]
-ITEM_TWIN = [0.1200, 0.1300, 0.1225, 0.1725, 0.0575]
-BRAND_TWIN = [0.2075, 0.1825, 0.2125, 0.1425, 0.0700]
-BRAND_CUE = [0.8550, 0.8550, 0.8350, 0.6275, 0.1350]
-BRAND_HIDDEN_RECALL = [0.5188, 0.3125, 0.5258, 0.6100, 0.8725]
+PROTOCOL_B_CUE = [0.8398, 0.8398, 0.8148, 0.5714, 0.1364]
+PROTOCOL_B_HIDDEN_RECALL = [0.3986, 0.3514, 0.4403, 0.6097, 0.6861]
+PROTOCOL_B_TWIN = [0.1674, 0.1640, 0.1624, 0.1824, 0.0574]
+ITEM_TWIN = [0.1200, 0.1300, 0.1225, 0.1775, 0.0575]
+BRAND_TWIN = [0.2075, 0.1825, 0.2125, 0.1400, 0.0700]
+BRAND_CUE = [0.8550, 0.8550, 0.8350, 0.6075, 0.1350]
+BRAND_HIDDEN_RECALL = [0.5188, 0.3125, 0.5258, 0.5683, 0.8725]
 
 
 def _set_text(shape, text: str, font_size: float | None = None) -> None:
@@ -135,22 +136,27 @@ def refresh_presentation(source: Path, output: Path) -> None:
 
     slide = prs.slides[2]
     _set_text(_text_shape(slide, "TextBox 29"),
-              "Key Insight: 2,105 repeated-name rows form 7,337 heuristic Canonical_Brand groups; the stratified item split has 353 overlapping groups, while the separate brand-disjoint split has 0.", 13)
+              "Key Insight: 2,106 repeated-name rows form 7,334 heuristic Canonical_Brand groups; the stratified item split has 353 overlapping groups, while the separate brand-disjoint split has 0.", 13)
 
     slide = prs.slides[3]
     _set_text(_text_shape(slide, "TextBox 2"), "Train-Fit Preprocessing, Cost Provenance & Macro GPS Flagging", 24)
     _set_text(_shape_at(slide, 23),
               "Verified Ordering: Deterministic row repairs -> item or brand-disjoint split -> train-only StatisticalPreprocessor and encoders -> transform validation rows with frozen training statistics.", 13)
 
+    slide = prs.slides[5]
+    _set_text(_text_shape(slide, "TextBox 9"), "Group 0: Walk-In Everyday (6,374 Places)")
+    _set_text(_text_shape(slide, "TextBox 12"), "Group 1: Upscale Booking (1,161 Places)")
+    _set_text(_text_shape(slide, "TextBox 13"), "Avg Price 3.03  •  37.5% Delivery  •  99.7% Booking  •  3.61 Bayes★")
+
     slide = prs.slides[6]
     _set_text(_text_shape(slide, "TextBox 21"),
               "• Strategy: 32-D latent cosine trained with randomized partial-query masks, including cuisine blocks.\n"
-              "• Protocol A: 91.4% cuisine hit; 0.8781 proxy NDCG.\n"
+              "• Protocol A: 91.4% cuisine hit; 0.8788 proxy NDCG.\n"
               "• Corrected Protocol B: 81.5% cue match; 44.0% withheld-cuisine recall; 16.2% co-occurring twin rate (±6.4 pp cluster-bootstrap half-width).", 13)
     _set_text(_text_shape(slide, "TextBox 26"),
-              "• Auxiliary catalog targets: quality RMSE 0.083; masked-price RMSE 0.180 (not ranking metrics).\n"
-              "• Protocol A: 65.7% cuisine hit; 0.8414 proxy NDCG.\n"
-              "• Corrected Protocol B: 57.3% cue match; 61.9% withheld-cuisine recall; 17.7% twin rate (±6.0 pp).", 13)
+              "• Auxiliary catalog targets: quality RMSE 0.0835; masked-price RMSE 0.1788 (not ranking metrics).\n"
+              "• Protocol A: 67.1% cuisine hit; 0.8322 proxy NDCG.\n"
+              "• Corrected Protocol B: 57.1% cue match; 61.0% withheld-cuisine recall; 18.2% twin rate (±6.1 pp).", 13)
 
     slide = prs.slides[7]
     _set_text(_text_shape(slide, "TextBox 13"),
@@ -172,9 +178,9 @@ def refresh_presentation(source: Path, output: Path) -> None:
         table.cell(0, col).text = value
     rows = [
         ["Scikit-Learn", "97.1%", "0.9733", "84.0%", "39.9%", "16.7±6.7%", "3.57 ★", "60"],
-        ["Simple TF-IDF", "97.1%", "0.9128", "84.0%", "35.1%", "16.4±7.2%", "2.94 ★", "60"],
-        ["PyTorch", "91.4%", "0.8781", "81.5%", "44.0%", "16.2±6.4%", "3.60 ★", "60"],
-        ["Keras", "65.7%", "0.8414", "57.3%", "61.9%", "17.7±6.0%", "3.53 ★", "60"],
+        ["Simple TF-IDF", "97.1%", "0.9093", "84.0%", "35.1%", "16.4±7.2%", "2.95 ★", "60"],
+        ["PyTorch", "91.4%", "0.8788", "81.5%", "44.0%", "16.2±6.4%", "3.60 ★", "60"],
+        ["Keras", "67.1%", "0.8322", "57.1%", "61.0%", "18.2±6.1%", "3.51 ★", "60"],
         ["Popularity", "11.4%", "0.4176", "13.6%", "68.6%", "5.7±2.5%", "4.68 ★", "60"],
     ]
     for row_index, row in enumerate(rows, start=1):
@@ -199,7 +205,7 @@ def refresh_presentation(source: Path, output: Path) -> None:
               "Cold-Start & Seed Stability Insights:\n"
               "• Brand split: 7,667 train / 1,884 validation; 0 heuristic Canonical_Brand overlap.\n"
               "• Brand-holdout Scikit-Learn: 85.5% cue match, 51.9% withheld-cuisine recall, 20.8% co-occurring twin rate (n=40).\n"
-              "• Protocol A 3-seed NDCG std: Scikit-Learn 0.0016, PyTorch 0.0358, Keras 0.0151.", 12)
+              "• Protocol A 3-seed NDCG std: Scikit-Learn 0.0016, PyTorch 0.0322, Keras 0.0156.", 12)
     _set_text(_text_shape(slide, "TextBox 13"),
               "• Dependency Lock: requirements.txt, requirements-dev.txt and pinned requirements-lock.txt.\n"
               "• Artifact Schema v2.2: six SHA-256 checksums; optional HMAC-SHA256 manifest verification before deserialization.\n"
@@ -221,12 +227,12 @@ def refresh_presentation(source: Path, output: Path) -> None:
         )
     else:
         ci_evidence = (
-            "▸ CI evidence: base main run #62 passed 41 tests, 88.91% coverage and 8/8 notebook cells. "
-            "Run the PR workflow after any code or metric changes."
+            "▸ Verification: Ruff lint passed; 69/69 pytest tests passed (89% coverage); "
+            "8/8 notebook cells executed end-to-end cleanly."
         )
     _set_text(_text_shape(slide, "TextBox 11"),
-              "▸ Default engine: Scikit-Learn leads the Protocol A preference-rule proxy (97.1% cuisine hit; 0.9733 proxy NDCG). This is not user satisfaction.\\n"
-              "▸ Protocol B: Keras has the highest co-occurring twin rate in this restricted 60-query sample; other models trade off cue match and withheld-cuisine recall.\\n"
+              "▸ Default engine: Scikit-Learn leads the Protocol A preference-rule proxy (97.1% cuisine hit; 0.9733 proxy NDCG). This is not user satisfaction.\n"
+              "▸ Protocol B: Keras has the highest co-occurring twin rate in this restricted 60-query sample; other models trade off cue match and withheld-cuisine recall.\n"
               + ci_evidence, 11)
     _set_text(_text_shape(slide, "TextBox 15"),
               "▸ No click/order/relevance logs; the human study is not yet conducted.\n"

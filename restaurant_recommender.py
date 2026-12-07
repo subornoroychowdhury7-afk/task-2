@@ -54,7 +54,6 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score, silhouette_score
 from sklearn.metrics.pairwise import cosine_similarity
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
-from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import MinMaxScaler, OneHotEncoder
 
 from artifact_signing import verify_manifest_signature
@@ -924,6 +923,7 @@ class ContentFeatureSpace:
         self.min_city_freq = min_city_freq
         self.known_cities_: set[str] = set()
         self.city_lower_map_: dict[str, str] = {}
+        self.city_country_map_: dict[str, str] = {}
         self.exact_tfidf = TfidfVectorizer(
             tokenizer=_split_cuisines,
             token_pattern=None,
@@ -955,6 +955,13 @@ class ContentFeatureSpace:
         counts = df_train["City_Clean"].value_counts()
         self.known_cities_ = set(counts[counts >= self.min_city_freq].index)
         self.city_lower_map_ = {str(c).lower(): str(c) for c in self.known_cities_}
+        lower_cities = df_train["City_Clean"].astype(str).str.lower()
+        city_to_codes = df_train.assign(_city_lower=lower_cities).groupby("_city_lower")["Country Code"].unique()
+        self.city_country_map_ = {
+            str(city_lower): str(int(codes[0]))
+            for city_lower, codes in city_to_codes.items()
+            if len(codes) == 1
+        }
 
         self.exact_tfidf.fit(df_train["Cuisines_Clean"])
         self.word_tfidf.fit(df_train["Cuisines_Clean"])
@@ -1015,34 +1022,54 @@ class ContentFeatureSpace:
         self.fit(df_train, stat_prep=stat_prep)
         return self.transform(df_train)
 
+    def _resolve_currency_for_targets(self, prefs: UserPreferences) -> str | None:
+        """Resolve source currency label explicitly or uniquely from country_code statistics."""
+        if prefs.budget_currency:
+            return prefs.budget_currency
+        if prefs.country_code is None or self.stat_prep_ is None:
+            return None
+        prefix = f"{int(prefs.country_code)}::"
+        matches = [
+            key.split("::", 1)[1]
+            for key in self.stat_prep_.currency_sorted_costs_
+            if key.startswith(prefix)
+        ]
+        return matches[0] if len(matches) == 1 else None
+
     def resolve_price_targets(self, prefs: UserPreferences) -> tuple[float | None, float | None]:
         """Resolve calibrated (target_price_tier, target_cost_percentile) from training data."""
         target_price = _mean_price_pref(prefs.price_range)
         target_pct: float | None = None
+        resolved_currency = self._resolve_currency_for_targets(prefs)
+        partition = (
+            f"{int(prefs.country_code)}::{resolved_currency}"
+            if resolved_currency and prefs.country_code is not None
+            else None
+        )
 
-        if prefs.max_cost is not None and prefs.budget_currency and self.stat_prep_ is not None:
+        if prefs.max_cost is not None and resolved_currency and self.stat_prep_ is not None:
             # Target an affordable cost percentile around 80% of user's ceiling in that currency
-            ceiling_pct = self.stat_prep_.lookup_cost_percentile(float(prefs.max_cost), prefs.budget_currency, int(prefs.country_code))
+            ceiling_pct = self.stat_prep_.lookup_cost_percentile(
+                float(prefs.max_cost), resolved_currency, int(prefs.country_code)
+            )
             target_pct = float(np.clip(0.80 * ceiling_pct, 0.02, 1.0))
+
+        def _pct_for_tier(tier: int) -> float:
+            if partition and (partition, tier) in self.currency_tier_pct_:
+                return self.currency_tier_pct_[(partition, tier)]
+            return self.price_tier_pct_.get(tier, float((tier - 0.5) / 4.0))
 
         if target_price is not None:
             low_t = int(np.clip(math.floor(target_price), 1, 4))
             high_t = int(np.clip(math.ceil(target_price), 1, 4))
             frac = float(target_price) - low_t
-
-            def _pct_for_tier(tier: int) -> float:
-                partition = f"{int(prefs.country_code)}::{prefs.budget_currency}" if prefs.budget_currency and prefs.country_code is not None else None
-                if partition and (partition, tier) in self.currency_tier_pct_:
-                    return self.currency_tier_pct_[(partition, tier)]
-                return self.price_tier_pct_.get(tier, float((tier - 0.5) / 4.0))
-
             inferred_pct = (1.0 - frac) * _pct_for_tier(low_t) + frac * _pct_for_tier(high_t)
             target_pct = float(inferred_pct) if target_pct is None else 0.5 * (target_pct + float(inferred_pct))
         elif target_pct is not None:
             # Infer continuous tier proxy from percentile if only monetary max_cost was given
             tiers = sorted(self.price_tier_pct_.keys())
             if tiers:
-                tier_pcts = [self.price_tier_pct_[t] for t in tiers]
+                tier_pcts = [_pct_for_tier(t) for t in tiers]
                 target_price = float(np.interp(target_pct, tier_pcts, tiers))
 
         return target_price, target_pct
@@ -1091,7 +1118,11 @@ class ContentFeatureSpace:
         if prefs.city or prefs.country_code is not None:
             city_key = str(prefs.city).strip().lower() if prefs.city else ""
             city_val = self.city_lower_map_.get(city_key, "Other_City") if city_key else "Other_City"
-            cc_val = str(int(prefs.country_code)) if prefs.country_code is not None else "UNKNOWN"
+            if prefs.country_code is not None:
+                cc_val = str(int(prefs.country_code))
+            else:
+                city_country_map = getattr(self, "city_country_map_", {})
+                cc_val = city_country_map.get(city_key, "UNKNOWN") if city_key else "UNKNOWN"
             loc_df = pd.DataFrame({"City_Grp": [city_val], "Country_Code": [cc_val]})
             q_loc = self.loc_encoder.transform(loc_df)[0].astype(np.float32) / np.sqrt(2.0)
             q[self.slices_["location"]] = q_loc
@@ -1393,7 +1424,6 @@ class RestaurantRecommenderSystem:
         self.keras_pred_quality: np.ndarray | None = None
         self.keras_pred_price: np.ndarray | None = None
         self.neural_artifacts: dict[str, Any] = {}
-        self.nn_index: NearestNeighbors | None = None
         self.kmeans_model: KMeans | None = None
         self.pca_2d: np.ndarray | None = None
         self.cluster_silhouette: dict[int, float] = {}
@@ -1445,9 +1475,6 @@ class RestaurantRecommenderSystem:
         self.X_train = self.feature_space.fit_transform(df_train, stat_prep=self.stat_preprocessor)
         self.X_val = self.feature_space.transform(df_val)
         self.X_all = self.feature_space.transform(self.df)
-
-        self.nn_index = NearestNeighbors(metric="cosine", algorithm="brute")
-        self.nn_index.fit(self.X_all)
 
         # Step 5: Train neural representation models strictly on X_train, validate on X_val
         y_train_qual = df_train["Quality_Score"].to_numpy(dtype=np.float32)
@@ -1570,7 +1597,7 @@ class RestaurantRecommenderSystem:
     def _validate_location_preferences(self, prefs: UserPreferences) -> None:
         """Reject contradictory known city/country pairs and ambiguous city-only queries."""
         assert self.df is not None
-        if prefs.max_cost is not None and prefs.budget_currency is not None:
+        if prefs.country_code is not None and prefs.budget_currency is not None:
             country_rows = self.df[self.df["Country Code"].eq(int(prefs.country_code))]
             if not country_rows["Currency_Clean"].eq(prefs.budget_currency).any():
                 labels = sorted(country_rows["Currency_Clean"].dropna().astype(str).unique().tolist())
@@ -2396,9 +2423,6 @@ class RestaurantRecommenderSystem:
         sys_obj.keras_pred_quality = arrays["keras_pred_quality"]
         sys_obj.keras_pred_price = arrays["keras_pred_price"]
         sys_obj.pca_2d = arrays["pca_2d"]
-
-        sys_obj.nn_index = NearestNeighbors(metric="cosine", algorithm="brute")
-        sys_obj.nn_index.fit(sys_obj.X_all)
 
         torch_model = _build_denoising_autoencoder(int(meta["input_dim"]), latent_dim=32)
         torch_model.load_state_dict(torch.load(art / "pytorch_autoencoder.pt", map_location="cpu", weights_only=True))

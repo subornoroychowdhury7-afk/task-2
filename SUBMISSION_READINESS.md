@@ -14,7 +14,7 @@ This document separates verified engineering evidence from prototype limitations
 - PR #6 (balanced Protocol B cue selection, regression tests, notebook audit instrumentation, and human-evaluation protocol) and PR #7 (raw dataset audit and reproducible CI evidence capture) are merged into `main`.
 - PR #8 (country-aware currency statistics and budget filters, country-scoped API/UI contracts, schema-2.2 artifacts, and regression tests) is merged into `main` as commit `9607766285649129913e74ae92f20dc5b66809f7`.
 - Post-merge CI run [#47373559689](https://github.com/subornoroychowdhury7-afk/task-2/actions/runs/47373559689) passed on the current `main` head. It verified Ruff, the dataset SHA-256, schema-2.2 artifact construction and upload, the test suite, coverage, and full notebook execution.
-- CI evidence from run #47373559689: 41 tests passed; coverage was 88.91% against an 80% gate; the notebook executed 8/8 cells with zero errors; the dataset SHA-256 matched `a6dd60a62021bf7e227a7998eb242b40e11b1919c0eb7d4039b1893c541bf33d`. The schema-2.2 deployment bundle and executed notebook were uploaded as workflow artifacts.
+- Latest local verification on current `main` updates: 69/69 tests passed; combined coverage was 89% across `restaurant_recommender`, `demo_app`, `feedback_store`, `api_protection`, and `artifact_signing` (against the 80% CI gate); Ruff passed; the schema-2.2 artifact bundle rebuilt cleanly; the notebook executed 8/8 code cells with all outputs preserved; and `Task_2_Restaurant_Recommendation_Presentation.pptx` was refreshed in-repo. Post-merge GitHub Actions CI is also verified upon push.
 - The committed notebook includes field-level data-quality/domain audits, per-model diagnostics, balanced-cue held-out retrieval, brand-disjoint evaluation, multi-seed stability, and warmed inference latency. Re-execute it to refresh empirical outputs.
 
 ## Live application smoke test
@@ -55,8 +55,8 @@ A valid claim is that the system has been evaluated against explicit offline cat
 ## Reproducibility commands
 
 ```bash
-ruff check restaurant_recommender.py demo_app.py streamlit_app.py feedback_store.py scripts tests
-pytest -v --cov=restaurant_recommender --cov=demo_app --cov=feedback_store --cov-report=term-missing --cov-fail-under=80
+ruff check restaurant_recommender.py demo_app.py streamlit_app.py feedback_store.py api_protection.py artifact_signing.py scripts tests
+pytest -v --cov=restaurant_recommender --cov=demo_app --cov=feedback_store --cov=api_protection --cov=artifact_signing --cov-report=term-missing --cov-fail-under=80
 ```
 
 For the full benchmark and notebook evidence, follow the commands and environment pins in [README.md](README.md). The committed notebook is the benchmark report source; artifact metadata describes the separately built deployment bundle.

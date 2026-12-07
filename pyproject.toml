@@ -7,7 +7,7 @@ select = ["E", "F", "W", "B", "I"]
 ignore = ["E501"]
 
 [tool.coverage.run]
-source = ["restaurant_recommender", "demo_app", "feedback_store"]
+source = ["restaurant_recommender", "demo_app", "feedback_store", "api_protection", "artifact_signing"]
 omit = ["tests/*"]
 
 [tool.coverage.report]

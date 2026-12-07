@@ -57,7 +57,7 @@ jobs:
           export JUPYTER_CONFIG_DIR="$(mktemp -d)"
           python -m ipykernel install --sys-prefix --name task2-ml --display-name "Python 3 (task2-ml)"
           jupyter nbconvert --to notebook --execute --ExecutePreprocessor.timeout=0 --output /tmp/executed_task2.ipynb Task_2_Restaurant_Recommendation.ipynb
-          python -c "import json; nb = json.load(open('/tmp/executed_task2.ipynb')); code = [c for c in nb['cells'] if c['cell_type']=='code']; errs = [o for c in code for o in c.get('outputs', []) if o.get('output_type')=='error']; assert all(c.get('execution_count') is not None for c in code); assert not errs, errs; print(f'Executed {len(code)}/{len(code)} notebook cells with 0 errors')"
+          python -c "import json; nb = json.load(open('/tmp/executed_task2.ipynb')); code = [c for c in nb['cells'] if c['cell_type']=='code']; errs = [o for c in code for o in c.get('outputs', []) if o.get('output_type')=='error']; assert all(c.get('execution_count') is not None for c in code); assert all(len(c.get('outputs', [])) > 0 for c in code); assert not errs, errs; print(f'Executed {len(code)}/{len(code)} notebook cells with 0 errors')"
 
       - name: Print reproducible audit and evaluation tables
         run: |
